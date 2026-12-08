@@ -1,0 +1,22 @@
+[package]
+name = "docker-tui"
+version = "0.1.0"
+edition = "2024"
+description = "docker-tui, des outils docker pour le terminal : dockercontainer (containers groupés par projet compose, logs, terminal intégré)"
+
+# Le tronc commun est la bibliothèque ; chaque outil de la suite est un binaire.
+# À venir sur le même tronc : dockerimage, dockervolume, dockernetwork.
+[[bin]]
+name = "dockercontainer"
+path = "src/bin/dockercontainer.rs"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3.7", default-features = false }
+portable-pty = "0.9"
+ratatui = "0.30"
+unicode-width = "0.2"
+vt100 = "0.18"
+
+[profile.release]
+strip = true

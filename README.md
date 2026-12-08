@@ -1,0 +1,154 @@
+# docker-tui
+
+Docker tools for the terminal, built on one shared core: what Docker Desktop shows in windows, shown where you already work, and driven from the keyboard the way an editor is. Each tool is a command of its own:
+
+- `dockercontainer`: the containers, grouped by compose project. Start, stop, restart, pause and remove them, read their logs, open a shell inside, inspect them.
+
+More tools will come on the same core: `dockerimage`, `dockervolume`, `dockernetwork`.
+
+## Install
+
+You need [Rust](https://rustup.rs) 1.88 or newer, and `docker` on your `PATH`. The logs and the removal of a whole compose project go through `docker compose`.
+
+Straight from GitHub:
+
+```sh
+cargo install --git https://github.com/charleshetier/docker-tui
+```
+
+Or from a local clone:
+
+```sh
+git clone https://github.com/charleshetier/docker-tui
+cd docker-tui
+cargo install --path .
+```
+
+Both install the `dockercontainer` command into `~/.cargo/bin`. Run the same command again to update.
+
+## Use
+
+```sh
+dockercontainer
+```
+
+The tool runs the `docker` command as you would: its context, its remote host and its credentials are those of your shell. What `docker ps -a` lists there is what you see here, read again every two seconds.
+
+Press `?` inside the tool for the list of shortcuts, or run it with `--help`.
+
+The screens below are drawn with `--plain`; with a Nerd Font the icons are those of Font Awesome.
+
+```text
+ ◆ containers                                                            5 running of 8 containers  ? shortcuts
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   NAME                      IMAGE                     STATUS                         CPU      MEM
+▌▾ ▣ blog  0/2                                                                                      ▶  ↻     ✕
+   ○ mariadb-1               mariadb:11                Exited (0) 3 days ago                        ▶  ↻  $  ✕
+   ○ wordpress-1             wordpress:6               Exited (0) 3 days ago                        ▶  ↻  $  ✕
+ ▾ ▣ shop  3/4                                                                       7.0%   442 MB  ■  ↻     ✕
+   ● api-1                   registry.example.com/sh…  Up 2 hours                    2.6%   170 MB  ■  ↻  $  ✕
+   ● db-1                    postgres:16               Up 2 hours (healthy)          2.7%   140 MB  ■  ↻  $  ✕
+   ● web-1                   nginx:1.27-alpine         Up 2 hours (healthy)          1.7%   132 MB  ■  ↻  $  ✕
+   ○ worker-1                registry.example.com/sh…  Exited (1) 5 minutes ago                     ▶  ↻  $  ✕
+ ◐ portainer                 portainer/portainer-ce:…  Up 3 weeks (Paused)                          ■  ↻  $  ✕
+ ● redis-cache               redis:7                   Up 5 days                     3.3%   102 MB  ■  ↻  $  ✕
+```
+
+### The list
+
+The compose projects come first, each under its header, then the containers that belong to none. A header says how many of its containers run (`3/4`) and adds up what they use. Under its header a container drops the name of its project: `shop-web-1` reads `web-1`.
+
+| | |
+|---|---|
+| `j` `k` `↑` `↓` | move |
+| `g` `G` | top, bottom |
+| `PgUp` `PgDn` `Space` | a page; `Ctrl+U` `Ctrl+D` half a page |
+| `Enter` | open the detail of the line, on its logs |
+| `c` | collapse the compose project under the cursor behind its header, or expand it |
+| `C` | expand all |
+| `v` | the view, and the next key says what: `g` groups by compose project or not, `a` shows or hides the stopped containers, `t` puts the time on each line of the logs |
+| `/` | search the names and the images; `Enter` keeps the search, then `n` `N` go to the next and previous match, `Esc` clears it |
+| `R` | read again from docker |
+| `q` | quit |
+
+### Acting on containers
+
+Every line ends with its buttons, for the mouse, and every button has its key.
+
+| | |
+|---|---|
+| `s` | start the container, or stop it when it runs |
+| `r` | restart |
+| `p` | pause, or resume |
+| `d` | remove, and the next key says how: `dd` the container, `df` even running, `dv` with its anonymous volumes |
+| `o` | open the first published port in the browser |
+| `y` | copy, and the next key says what: `yy` the name, `yi` the id, `yh` the short id, `ym` the image, `yp` the ports, `yc` the compose project, `yf` its folder |
+
+Removing asks first: `y` confirms, any other key gives up.
+
+On the header of a project, the action is for all its containers: `s` stops those that run, or starts them all when none does. `dd` there removes the project the way compose does (`docker compose down`, networks included), and `dv` its volumes too.
+
+`V` selects lines, as it does in an editor: `j` and `k` extend the selection, the action then applies to every container in it, and `Esc` drops it.
+
+While docker works, the container wears a spinner and says what is happening to it — `Stopping…` — and the outcome is said in the corner, an error in red with docker's own words.
+
+### The detail
+
+`Enter` on a container, or a click on it, opens its detail beside the list. It has three tabs, and the initial of each is its key:
+
+```text
+ ◆ containers        5/8 running │ ● shop-web-1  nginx:1.27-alpine · Up 2 hours (healthy) · 8080:8  ■  ↻  ‖  ✕
+─────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────
+   NAME                          │  Logs   Terminal   Inspect                             following · 121 lines
+ ▾ ▣ blog  0/2                   │INFO  GET /products/111 200 7ms
+   ○ mariadb-1                   │INFO  GET /products/112 200 1ms
+   ○ wordpress-1                 │INFO  GET /products/113 200 2ms
+ ▾ ▣ shop  3/4                   │INFO  GET /products/114 200 3ms
+   ● api-1                       │WARN  slow query (345ms)
+   ● db-1                        │INFO  GET /products/116 200 5ms
+▌  ● web-1                       │INFO  GET /products/117 200 6ms
+   ○ worker-1                    │INFO  GET /products/118 200 7ms
+ ◐ portainer                     │INFO  GET /products/119 200 1ms
+ ● redis-cache                   │ERROR shop-web-1 request 120 failed: upstream timed out while reading response
+                                 │INFO  heartbeat 1 at 12:30:59
+```
+
+- `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines, from the first one shown, and `y` copies them.
+- `T`, a **terminal**: a shell inside the container, `bash` if it has one and `sh` otherwise.
+- `I`, what `docker inspect` says of it.
+
+`Tab` and `Shift+Tab` go to the next and previous container without leaving the detail, on the same tab. The keys of the containers — `s`, `r`, `p`, `d`, `y` — work there as in the list, and the buttons are in the header. `Esc` or `q` closes the detail.
+
+The detail of a compose project — `Enter` on its header — is the logs of all its containers together, each line behind the name of its container, in a colour of its own.
+
+### The terminal
+
+In the terminal the keys are no longer shortcuts: all of them go to the shell, `Esc`, `q` and `Ctrl+C` included, so `vi` and `top` work there as anywhere. The bottom line says where the keys go.
+
+The way out is the one of nvim: `Ctrl+\` then `Ctrl+N` gives the keys back to the tool. From there `j` `k` `PgUp` `PgDn` and the wheel scroll back through what the shell wrote, `Tab` goes to the next container, and `i`, `a` or `Enter` hands the keys to the shell again. A click in the terminal does the same; a click elsewhere takes them back.
+
+A shell stays open until you close it or quit the tool: leave a container, come back, and it is where you left it.
+
+### The mouse
+
+A click on a container opens its detail, on the logs. A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it.
+
+## Options
+
+| | |
+|---|---|
+| `--plain` | standard glyphs, without a [Nerd Font](https://www.nerdfonts.com); also `DOCKERTUI_PLAIN=1` |
+| `--docker CMD` | the command to run instead of `docker` — `podman`, a wrapper, a full path; also `DOCKERTUI_DOCKER` |
+| `--dump` | print the list as text, without the interface |
+
+## Layout of the code
+
+- `src/kit`: what every tool shares. The terminal and its event loop, the `docker` command, the drawing bricks, the text that scrolls (logs, inspect), the terminal inside the terminal, search, messages and the clipboard.
+- `src/container`: `dockercontainer` — what docker says of its containers (`model`), the state and each action (`app`), keys and mouse (`keys`), drawing (`ui`).
+- `src/bin`: one file of a few lines per command.
+
+A new tool is a module beside `container`, a variant in `kit::Tool`, and a binary in `src/bin`.
+
+```sh
+cargo test     # no docker needed: the tests feed the tool with lists and note the commands it would run
+```

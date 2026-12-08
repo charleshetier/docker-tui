@@ -1,0 +1,432 @@
+//! Essais de `dockercontainer` sans docker : l'application reçoit des listes
+//! toutes faites, note les commandes qu'elle lancerait, et se dessine dans un
+//! écran de test.
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+use crate::container::app::{App, Msg, Tab};
+use crate::container::model::{Container, Row, State, Target};
+use crate::container::ui;
+use crate::kit::docker::Docker;
+use crate::kit::term::Screen;
+
+fn container(name: &str, project: Option<&str>, state: State) -> Container {
+    let status = match state {
+        State::Running => "Up 2 hours",
+        State::Paused => "Up 2 hours (Paused)",
+        _ => "Exited (0) 3 days ago",
+    };
+    Container {
+        id: format!("{name:f<64}"),
+        name: name.to_string(),
+        image: format!("{}:latest", name.rsplit('-').nth(1).unwrap_or(name)),
+        state,
+        status: status.to_string(),
+        ports: if name == "shop-web-1" { "8080:80".to_string() } else { String::new() },
+        project: project.map(str::to_string),
+        workdir: project.map(|project| format!("/srv/{project}")),
+    }
+}
+
+/// Deux projets compose et deux containers seuls, comme docker les rendrait.
+fn fleet() -> Vec<Container> {
+    vec![
+        container("blog-db-1", Some("blog"), State::Exited),
+        container("blog-web-1", Some("blog"), State::Exited),
+        container("portainer", None, State::Paused),
+        container("redis", None, State::Running),
+        container("shop-api-1", Some("shop"), State::Running),
+        container("shop-web-1", Some("shop"), State::Running),
+        container("shop-worker-1", Some("shop"), State::Exited),
+    ]
+}
+
+fn app() -> App {
+    let mut app = App::new(Docker::new("docker"), true);
+    app.dry = true;
+    app.take(Msg::Snapshot(Ok(fleet())));
+    app
+}
+
+/// Tape des touches : chaque caractère en est une, `⏎` vaut Entrée, `⎋` Échap,
+/// `⇥` Tab.
+fn press(app: &mut App, keys: &str) {
+    for c in keys.chars() {
+        let code = match c {
+            '⏎' => KeyCode::Enter,
+            '⎋' => KeyCode::Esc,
+            '⇥' => KeyCode::Tab,
+            c => KeyCode::Char(c),
+        };
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+}
+
+/// Dessine l'application ; renvoie les lignes de l'écran.
+fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    (0..height).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
+}
+
+fn click(app: &mut App, x: u16, y: u16) {
+    app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
+}
+
+/// Ce que chaque ligne de la liste désigne, en court.
+fn names(app: &App) -> Vec<String> {
+    (0..app.rows.len())
+        .map(|row| match app.row_target(row) {
+            Some(Target::Project(project)) => format!("[{project}]"),
+            Some(Target::Container(name)) => name,
+            None => String::new(),
+        })
+        .collect()
+}
+
+fn cursor(app: &App) -> String {
+    app.cursor_target().map(|target| target.name().to_string()).unwrap_or_default()
+}
+
+#[test]
+fn compose_projects_come_first_each_under_its_header() {
+    let mut app = app();
+    assert_eq!(names(&app), ["[blog]", "blog-db-1", "blog-web-1", "[shop]", "shop-api-1", "shop-web-1", "shop-worker-1", "portainer", "redis"]);
+    assert_eq!(app.rows[3], Row::Group { project: "shop".to_string(), total: 3, up: 2, folded: false });
+    // v g : la liste à plat, dans l'ordre des noms.
+    press(&mut app, "vg");
+    assert_eq!(names(&app), ["blog-db-1", "blog-web-1", "portainer", "redis", "shop-api-1", "shop-web-1", "shop-worker-1"]);
+    // v a : sans les containers arrêtés ; un projet qui n'a plus rien à montrer disparaît.
+    press(&mut app, "vgva");
+    assert_eq!(names(&app), ["[shop]", "shop-api-1", "shop-web-1", "portainer", "redis"]);
+    assert_eq!(app.rows[0], Row::Group { project: "shop".to_string(), total: 3, up: 2, folded: false });
+}
+
+#[test]
+fn a_project_collapses_behind_its_header() {
+    let mut app = app();
+    press(&mut app, "jjjjj");
+    assert_eq!(cursor(&app), "shop-web-1");
+    // c sur un de ses containers replie le projet : le curseur passe sur l'en-tête.
+    press(&mut app, "c");
+    assert_eq!(names(&app), ["[blog]", "blog-db-1", "blog-web-1", "[shop]", "portainer", "redis"]);
+    assert_eq!(cursor(&app), "shop");
+    press(&mut app, "c");
+    assert_eq!(names(&app).len(), 9);
+    press(&mut app, "cggcC");
+    assert_eq!(names(&app).len(), 9);
+}
+
+#[test]
+fn the_cursor_stays_on_its_container_when_the_list_changes() {
+    let mut app = app();
+    press(&mut app, "G");
+    assert_eq!(cursor(&app), "redis");
+    let mut fleet = fleet();
+    fleet.retain(|c| c.project.as_deref() != Some("blog"));
+    app.take(Msg::Snapshot(Ok(fleet)));
+    assert_eq!(cursor(&app), "redis");
+    assert_eq!(app.cursor, 5);
+}
+
+#[test]
+fn s_stops_what_runs_and_starts_what_does_not() {
+    let mut app = app();
+    press(&mut app, "jjjjs");
+    assert_eq!(app.ran.pop().unwrap(), ["stop", "shop-api-1"]);
+    press(&mut app, "ggjs");
+    assert_eq!(app.ran.pop().unwrap(), ["start", "blog-db-1"]);
+    // Sur l'en-tête d'un projet : ce qui tourne s'arrête, le reste n'est pas touché.
+    press(&mut app, "jjs");
+    assert_eq!(cursor(&app), "shop");
+    assert_eq!(app.ran.pop().unwrap(), ["stop", "shop-api-1", "shop-web-1"]);
+    press(&mut app, "r");
+    assert_eq!(app.ran.pop().unwrap(), ["restart", "shop-api-1", "shop-web-1", "shop-worker-1"]);
+}
+
+#[test]
+fn p_pauses_and_resumes() {
+    let mut app = app();
+    press(&mut app, "Gp");
+    assert_eq!(app.ran.pop().unwrap(), ["pause", "redis"]);
+    press(&mut app, "kp");
+    assert_eq!(app.ran.pop().unwrap(), ["unpause", "portainer"]);
+    // Rien ne tourne dans ce projet : rien n'est lancé, et c'est dit.
+    press(&mut app, "ggp");
+    assert!(app.ran.is_empty());
+    assert_eq!(app.flash(), Some(("nothing running to pause", false)));
+}
+
+#[test]
+fn removing_asks_first() {
+    let mut app = app();
+    press(&mut app, "jdd");
+    assert!(app.ran.is_empty());
+    assert!(screen(&mut app, 100, 12).last().unwrap().contains("Remove blog-db-1?"));
+    // Toute autre touche que y renonce.
+    press(&mut app, "n");
+    assert!(app.ran.is_empty() && app.prompt.is_none());
+    press(&mut app, "ddy");
+    assert_eq!(app.ran.pop().unwrap(), ["rm", "blog-db-1"]);
+    press(&mut app, "dfy");
+    assert_eq!(app.ran.pop().unwrap(), ["rm", "--force", "blog-db-1"]);
+    press(&mut app, "dvy");
+    assert_eq!(app.ran.pop().unwrap(), ["rm", "--volumes", "blog-db-1"]);
+    // Un projet entier se retire comme compose le fait.
+    press(&mut app, "kddy");
+    assert_eq!(app.ran.pop().unwrap(), ["compose", "-p", "blog", "down"]);
+    press(&mut app, "dvy");
+    assert_eq!(app.ran.pop().unwrap(), ["compose", "-p", "blog", "down", "--volumes"]);
+}
+
+#[test]
+fn a_selection_takes_the_action_for_all_its_lines() {
+    let mut app = app();
+    // L'en-tête de blog et ses deux containers : chacun ne compte qu'une fois.
+    press(&mut app, "Vjjr");
+    assert_eq!(app.ran.pop().unwrap(), ["restart", "blog-db-1", "blog-web-1"]);
+    assert_eq!(app.anchor, None);
+    // À cheval sur deux projets, on retire des containers, pas un projet.
+    assert_eq!(cursor(&app), "blog-web-1");
+    press(&mut app, "Vjddy");
+    assert_eq!(app.ran.pop().unwrap(), ["rm", "blog-web-1", "shop-api-1", "shop-web-1", "shop-worker-1"]);
+    // Échap lâche la sélection sans rien fermer d'autre.
+    press(&mut app, "V⎋");
+    assert!(app.anchor.is_none() && !app.should_quit);
+}
+
+#[test]
+fn enter_opens_the_detail_on_its_logs() {
+    let mut app = app();
+    press(&mut app, "jjjj⏎");
+    let detail = app.detail.as_ref().unwrap();
+    assert_eq!((detail.target.clone(), detail.tab), (Target::Container("shop-api-1".to_string()), Tab::Logs));
+    assert_eq!(app.ran.pop().unwrap(), ["logs", "--follow", "--tail", "1000", "shop-api-1"]);
+    // Tab passe au container voisin sans quitter le détail.
+    press(&mut app, "⇥");
+    assert_eq!(app.ran.pop().unwrap(), ["logs", "--follow", "--tail", "1000", "shop-web-1"]);
+    // I inspecte ; l'onglet reste le même sur le voisin.
+    press(&mut app, "I");
+    assert_eq!(app.ran.pop().unwrap(), ["inspect", "shop-web-1"]);
+    press(&mut app, "⇥");
+    assert_eq!(app.ran.pop().unwrap(), ["inspect", "shop-worker-1"]);
+    assert_eq!(app.detail.as_ref().unwrap().tab, Tab::Inspect);
+    // v t : les logs sont relus avec l'heure de chaque ligne.
+    press(&mut app, "Lvt");
+    assert_eq!(app.ran.pop().unwrap(), ["logs", "--follow", "--tail", "1000", "--timestamps", "shop-worker-1"]);
+    // Échap referme le détail, q quitte.
+    press(&mut app, "⎋");
+    assert!(app.detail.is_none() && !app.should_quit);
+    press(&mut app, "q");
+    assert!(app.should_quit);
+}
+
+#[test]
+fn a_project_shows_the_logs_of_all_its_containers() {
+    let mut app = app();
+    press(&mut app, "jjj⏎");
+    assert_eq!(app.ran.pop().unwrap(), ["compose", "-p", "shop", "logs", "--follow", "--no-color", "--tail", "1000"]);
+    // Un projet n'a ni terminal ni inspection.
+    press(&mut app, "T");
+    assert_eq!(app.detail.as_ref().unwrap().tab, Tab::Logs);
+    assert!(app.ran.is_empty());
+    let run = 1;
+    app.take(Msg::Log { run, text: "web-1  | GET / 200".to_string() });
+    app.take(Msg::Log { run: run + 7, text: "from a reading that is over".to_string() });
+    let lines = screen(&mut app, 120, 12);
+    assert!(lines[0].contains("shop  compose project · 2/3 running"), "{}", lines[0]);
+    assert!(lines[3].ends_with("web-1  | GET / 200"), "{}", lines[3]);
+    assert!(!lines.iter().any(|line| line.contains("over")));
+}
+
+#[test]
+fn t_opens_a_shell_in_a_running_container_only() {
+    let mut app = app();
+    press(&mut app, "jT");
+    assert_eq!(app.detail.as_ref().unwrap().tab, Tab::Terminal);
+    assert_eq!(app.flash(), Some(("blog-db-1 is not running: s starts it", false)));
+    // Le détail ouvert, G fait défiler le détail : on le referme pour aller en bas de la liste.
+    press(&mut app, "⎋G");
+    assert_eq!(cursor(&app), "redis");
+    app.ran.clear();
+    press(&mut app, "T");
+    let argv = app.ran.pop().unwrap();
+    assert_eq!(argv[..6], ["docker", "exec", "-it", "-e", "TERM=xterm-256color", "redis"]);
+    assert!(screen(&mut app, 120, 12).last().unwrap().starts_with(" NORMAL "));
+}
+
+#[test]
+fn in_the_terminal_every_key_goes_to_the_shell() {
+    let mut app = app();
+    press(&mut app, "GT");
+    app.typing = true;
+    // Ni q ni Ctrl+C ne sont des raccourcis ici.
+    press(&mut app, "q?");
+    app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(app.typing && !app.should_quit && !app.help && app.detail.is_some());
+    assert!(screen(&mut app, 120, 12).last().unwrap().starts_with(" TERMINAL "));
+    // Ctrl+\ puis Ctrl+N rend le clavier, comme dans nvim. Un terminal Unix
+    // rend Ctrl+\ comme Ctrl+4.
+    app.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL));
+    assert!(app.typing);
+    app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert!(!app.typing);
+    // Ctrl+\ suivi d'autre chose n'est pas la sortie.
+    app.typing = true;
+    app.on_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
+    press(&mut app, "x");
+    assert!(app.typing);
+}
+
+#[test]
+fn a_click_on_a_container_opens_its_logs() {
+    let mut app = app();
+    let lines = screen(&mut app, 120, 16);
+    let y = lines.iter().position(|line| line.contains("web-1") && line.contains("Up")).unwrap() as u16;
+    click(&mut app, 10, y);
+    assert_eq!(cursor(&app), "shop-web-1");
+    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Logs));
+    // Depuis un autre onglet, un clic sur un autre container revient aux logs.
+    press(&mut app, "I");
+    screen(&mut app, 120, 16);
+    click(&mut app, 10, y - 1);
+    assert_eq!(cursor(&app), "shop-api-1");
+    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Logs));
+    // Un clic sur un onglet y passe.
+    let lines = screen(&mut app, 120, 16);
+    let x = lines[2].find("Inspect").unwrap();
+    let x = lines[2][..x].chars().count() as u16;
+    click(&mut app, x, 2);
+    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Inspect));
+}
+
+#[test]
+fn buttons_and_chevrons_answer_the_mouse() {
+    let mut app = app();
+    let lines = screen(&mut app, 120, 16);
+    let y = lines.iter().position(|line| line.contains("redis")).unwrap() as u16;
+    // Le premier bouton de la ligne arrête ce qui tourne.
+    let (rect, ..) = app.hit.buttons.iter().find(|(rect, ..)| rect.y == y).unwrap();
+    let (x, y) = (rect.x, rect.y);
+    click(&mut app, x, y);
+    assert_eq!(app.ran.pop().unwrap(), ["stop", "redis"]);
+    assert_eq!(cursor(&app), "redis");
+    assert!(app.detail.is_none());
+    // Le dernier le retire, après accord.
+    click(&mut app, x + 9, y);
+    assert!(app.ran.is_empty());
+    press(&mut app, "y");
+    assert_eq!(app.ran.pop().unwrap(), ["rm", "redis"]);
+    // Le chevron d'un projet le replie, sans déplacer le curseur.
+    click(&mut app, 1, 3);
+    assert_eq!(names(&app)[..2], ["[blog]", "[shop]"]);
+    assert_eq!(cursor(&app), "redis");
+}
+
+#[test]
+fn a_search_walks_the_list() {
+    let mut app = app();
+    press(&mut app, "/web");
+    assert_eq!(cursor(&app), "blog-web-1");
+    assert!(screen(&mut app, 120, 16).last().unwrap().contains("2 matches"));
+    // Entrée garde la recherche : n et N la parcourent, en faisant le tour.
+    press(&mut app, "⏎n");
+    assert_eq!(cursor(&app), "shop-web-1");
+    press(&mut app, "n");
+    assert_eq!(cursor(&app), "blog-web-1");
+    press(&mut app, "N");
+    assert_eq!(cursor(&app), "shop-web-1");
+    // Les lettres d'une recherche ne sont pas des raccourcis.
+    assert!(app.ran.is_empty());
+    press(&mut app, "⎋");
+    assert!(app.list_find.is_none() && !app.should_quit);
+}
+
+#[test]
+fn logs_are_searched_and_their_lines_copied() {
+    let mut app = app();
+    press(&mut app, "G⏎");
+    for n in 1..=30 {
+        let text = if n % 10 == 0 { format!("\u{1b}[31mERROR\u{1b}[0m request {n} failed") } else { format!("INFO request {n}") };
+        app.take(Msg::Log { run: 1, text });
+    }
+    let lines = screen(&mut app, 120, 12);
+    assert!(lines[2].ends_with("following · 30 lines"), "{}", lines[2]);
+    assert!(lines[11].ends_with("ERROR request 30 failed"), "{}", lines[11]);
+    // La recherche part de la fin, là où sont les lignes les plus récentes.
+    press(&mut app, "/error⏎");
+    let logs = &app.detail.as_ref().unwrap().logs;
+    assert_eq!(logs.find.as_ref().map(|find| (find.count, find.at)), Some((3, Some((29, 0)))));
+    press(&mut app, "N");
+    assert_eq!(app.detail.as_ref().unwrap().logs.find.as_ref().unwrap().at, Some((19, 0)));
+    // V prend la première ligne montrée, j étend, y copie.
+    screen(&mut app, 120, 12);
+    press(&mut app, "⎋ggVjy");
+    assert_eq!(app.clipboard.taken(), Some("INFO request 1\nINFO request 2"));
+    assert!(app.detail.as_ref().unwrap().logs.pick.is_none());
+}
+
+#[test]
+fn y_copies_what_the_line_stands_for() {
+    let mut app = app();
+    press(&mut app, "jjjjjyy");
+    assert_eq!(app.clipboard.taken(), Some("shop-web-1"));
+    press(&mut app, "yh");
+    assert_eq!(app.clipboard.taken(), Some("shop-web-1ff"));
+    press(&mut app, "yp");
+    assert_eq!(app.clipboard.taken(), Some("8080:80"));
+    press(&mut app, "yf");
+    assert_eq!(app.clipboard.taken(), Some("/srv/shop"));
+    // Sur l'en-tête d'un projet, la ligne vaut son nom.
+    press(&mut app, "kkyy");
+    assert_eq!(app.clipboard.taken(), Some("shop"));
+}
+
+#[test]
+fn a_recreated_container_has_its_logs_read_again() {
+    let mut app = app();
+    press(&mut app, "G⏎");
+    app.ran.clear();
+    // Le même nom, un autre identifiant : compose l'a recréé.
+    let mut fleet = fleet();
+    fleet[3].id = "f".repeat(64);
+    app.take(Msg::Snapshot(Ok(fleet.clone())));
+    assert_eq!(app.ran.pop().unwrap(), ["logs", "--follow", "--tail", "1000", "redis"]);
+    // Retiré, son détail se referme.
+    fleet.remove(3);
+    app.take(Msg::Snapshot(Ok(fleet)));
+    assert!(app.detail.is_none());
+    assert_eq!(app.flash(), Some(("redis is gone", false)));
+}
+
+#[test]
+fn docker_out_of_reach_is_said_in_the_list() {
+    let mut app = App::new(Docker::new("docker"), true);
+    assert!(screen(&mut app, 100, 10)[4].contains("Reading the containers"));
+    app.take(Msg::Snapshot(Err("Cannot connect to the Docker daemon".to_string())));
+    let lines = screen(&mut app, 100, 10);
+    assert!(lines[0].contains("docker error"));
+    assert!(lines[4].contains("Cannot read from docker: Cannot connect to the Docker daemon"));
+    // Il répond de nouveau : la liste revient.
+    app.take(Msg::Snapshot(Ok(fleet())));
+    assert!(screen(&mut app, 100, 14)[3].contains("blog"));
+}
+
+#[test]
+fn the_list_draws_its_groups_and_buttons() {
+    let mut app = app();
+    let lines = screen(&mut app, 120, 14);
+    assert!(lines[0].contains("containers") && lines[0].contains("4 running of 7 containers"), "{}", lines[0]);
+    assert!(lines[3].starts_with("▌▾ ▣ blog  0/2"), "{}", lines[3]);
+    assert!(lines[7].starts_with("   ● api-1"), "{}", lines[7]);
+    assert!(lines[7].contains("Up 2 hours") && lines[7].ends_with("■  ↻  $  ✕"), "{}", lines[7]);
+    assert!(lines[10].starts_with(" ◐ portainer"), "{}", lines[10]);
+    // À côté du détail, la liste ne garde que les noms.
+    press(&mut app, "⏎");
+    let lines = screen(&mut app, 120, 14);
+    assert!(lines[4].starts_with("   ○ db-1") && !lines[4].contains("Exited"), "{}", lines[4]);
+    assert!(lines[2].contains("Logs"));
+}
