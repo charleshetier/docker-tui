@@ -42,21 +42,21 @@ The screens below are drawn with `--plain`; with a Nerd Font the icons are those
  ◆ containers                                                            5 running of 8 containers  ? shortcuts
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
    NAME                      IMAGE                     STATUS                         CPU      MEM
-▌▾ ▣ blog  0/2                                                                                      ▶  ↻     ✕
-   ○ mariadb-1               mariadb:11                Exited (0) 3 days ago                        ▶  ↻  $  ✕
-   ○ wordpress-1             wordpress:6               Exited (0) 3 days ago                        ▶  ↻  $  ✕
- ▾ ▣ shop  3/4                                                                       7.0%   442 MB  ■  ↻     ✕
-   ● api-1                   registry.example.com/sh…  Up 2 hours                    2.6%   170 MB  ■  ↻  $  ✕
-   ● db-1                    postgres:16               Up 2 hours (healthy)          2.7%   140 MB  ■  ↻  $  ✕
-   ● web-1                   nginx:1.27-alpine         Up 2 hours (healthy)          1.7%   132 MB  ■  ↻  $  ✕
-   ○ worker-1                registry.example.com/sh…  Exited (1) 5 minutes ago                     ▶  ↻  $  ✕
+ ▾ ▣ blog  0/2                                                                                      ▶  ↻     ✕
+ │  ○ mariadb-1              mariadb:11                Exited (0) 3 days ago                        ▶  ↻  $  ✕
+ ╵  ○ wordpress-1            wordpress:6               Exited (0) 3 days ago                        ▶  ↻  $  ✕
+ ▾ ▣ shop  3/4                                                                       9.5%   402 MB  ■  ↻     ✕
+ │  ● api-1                  registry.example.com/sh…  Up 2 hours                    3.6%   180 MB  ■  ↻  $  ✕
+▌│  ● db-1                   postgres:16               Up 2 hours (healthy)          4.4%   190 MB  ■  ↻  $  ✕
+ │  ● web-1                  nginx:1.27-alpine         Up 2 hours (healthy)          1.6%    32 MB  ■  ↻  $  ✕
+ ╵  ○ worker-1               registry.example.com/sh…  Exited (1) 5 minutes ago                     ▶  ↻  $  ✕
  ◐ portainer                 portainer/portainer-ce:…  Up 3 weeks (Paused)                          ■  ↻  $  ✕
- ● redis-cache               redis:7                   Up 5 days                     3.3%   102 MB  ■  ↻  $  ✕
+ ● redis-cache               redis:7                   Up 5 days                     3.9%   168 MB  ■  ↻  $  ✕
 ```
 
 ### The list
 
-The compose projects come first, each under its header, then the containers that belong to none. A header says how many of its containers run (`3/4`) and adds up what they use. Under its header a container drops the name of its project: `shop-web-1` reads `web-1`.
+The compose projects come first, each under its header, then the containers that belong to none. A header says how many of its containers run (`3/4`) and adds up what they use. Its containers sit a little to the right, and a thin line runs down from its chevron along them, ending at the last. Under its header a container drops the name of its project: `shop-web-1` reads `web-1`.
 
 | | |
 |---|---|
@@ -73,7 +73,7 @@ The compose projects come first, each under its header, then the containers that
 
 ### Acting on containers
 
-Every line ends with its buttons, for the mouse, and every button has its key. A button keeps its colour on every line, whichever the cursor is on: red stops and removes, green starts, blue restarts.
+Every line ends with its buttons, for the mouse, and every button has its key. Red stops and removes, green starts, blue restarts. The buttons of a project always wear their colour; those of a container stay grey and take theirs on the line of the cursor.
 
 | | |
 |---|---|
@@ -103,16 +103,16 @@ While docker works, the container wears a spinner and says what is happening to 
 ─────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────
    NAME                          │  Logs   Terminal   Inspect                             following · 121 lines
  ▾ ▣ blog  0/2                   │INFO  GET /products/111 200 7ms
-   ○ mariadb-1                   │INFO  GET /products/112 200 1ms
-   ○ wordpress-1                 │INFO  GET /products/113 200 2ms
+ │  ○ mariadb-1                  │INFO  GET /products/112 200 1ms
+ ╵  ○ wordpress-1                │INFO  GET /products/113 200 2ms
  ▾ ▣ shop  3/4                   │INFO  GET /products/114 200 3ms
-   ● api-1                       │WARN  slow query (345ms)
-   ● db-1                        │INFO  GET /products/116 200 5ms
-▌  ● web-1                       │INFO  GET /products/117 200 6ms
-   ○ worker-1                    │INFO  GET /products/118 200 7ms
+ │  ● api-1                      │WARN  slow query (345ms)
+ │  ● db-1                       │INFO  GET /products/116 200 5ms
+▌│  ● web-1                      │INFO  GET /products/117 200 6ms
+ ╵  ○ worker-1                   │INFO  GET /products/118 200 7ms
  ◐ portainer                     │INFO  GET /products/119 200 1ms
  ● redis-cache                   │ERROR shop-web-1 request 120 failed: upstream timed out while reading response
-                                 │INFO  heartbeat 1 at 12:30:59
+                                 │INFO  heartbeat 1 at 21:11:44
 ```
 
 - `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines, from the first one shown, and `y` copies them.

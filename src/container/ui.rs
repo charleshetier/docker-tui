@@ -48,6 +48,15 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// Largeur d'un bouton, son espace compris.
 const BUTTON_W: u16 = 3;
 
+/// Retrait d'un container sous l'en-tête de son projet : petit, juste assez
+/// pour qu'il se lise comme en faisant partie.
+const NEST: u16 = 4;
+
+/// Trait fin qui descend du chevron d'un projet le long de ses containers, et
+/// sa fin, au dernier.
+const GUIDE: &str = "│";
+const GUIDE_END: &str = "╵";
+
 const SHORTCUTS: &[(&str, &str)] = &[
     ("", "Move"),
     ("j k ↑ ↓", "down, up · in the detail, scroll"),
@@ -365,7 +374,12 @@ fn draw_row(buf: &mut Buffer, app: &mut App, cols: &Columns, (x0, y): (u16, u16)
         }
         Row::Item { index, nested } => {
             let container = &app.containers[*index];
-            let x = x0 + if *nested { 3 } else { 1 };
+            let x = x0 + if *nested { NEST } else { 1 };
+            if *nested {
+                // Le trait s'arrête au dernier container du projet.
+                let last = !matches!(app.rows.get(row + 1), Some(Row::Item { nested: true, .. }));
+                put(buf, x0 + 1, y, cols.name_end, if last { GUIDE_END } else { GUIDE }, dim);
+            }
             let doing = app.pending.get(&container.name).copied();
             let (glyph, tint) = match doing {
                 Some(_) => (SPINNER[app.spin() % SPINNER.len()], Color::Yellow),
@@ -416,15 +430,16 @@ fn draw_row(buf: &mut Buffer, app: &mut App, cols: &Columns, (x0, y): (u16, u16)
             if group && matches!(button, Button::Open(_)) {
                 continue;
             }
-            draw_button(buf, app, (x + slot as u16 * BUTTON_W, y), *button, &target, (any_up, any_paused));
+            // Les boutons d'un projet gardent leur couleur ; ceux d'un container
+            // ne la prennent que sous le curseur.
+            draw_button(buf, app, (x + slot as u16 * BUTTON_W, y), *button, &target, (any_up, any_paused), group || current);
         }
     }
 }
 
-/// Dessine un bouton et note où il se clique. Sa couleur dit ce qu'il fait, et
-/// ne dépend pas de la ligne où est le curseur : un bouton se reconnaît
-/// partout au premier regard.
-fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Button, target: &Target, (up, paused): (bool, bool)) {
+/// Dessine un bouton et note où il se clique. Sa couleur dit ce qu'il fait ;
+/// `lit` faux, il reste en retrait : là sans prendre le regard.
+fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Button, target: &Target, (up, paused): (bool, bool), lit: bool) {
     let glyphs = glyphs(app);
     let (glyph, tint) = match button {
         Button::Do(Verb::Toggle) if up => (glyphs.stop, Color::LightRed),
@@ -435,7 +450,7 @@ fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Butt
         Button::Do(Verb::Remove { .. }) => (glyphs.trash, Color::LightRed),
         Button::Open(_) => (glyphs.terminal, Color::White),
     };
-    put(buf, x, y, x + BUTTON_W, glyph, Style::new().fg(tint));
+    put(buf, x, y, x + BUTTON_W, glyph, Style::new().fg(if lit { tint } else { DIM }));
     app.hit.buttons.push((Rect::new(x, y, BUTTON_W - 1, 1), button, target.clone()));
 }
 
@@ -469,7 +484,7 @@ fn draw_detail_header(buf: &mut Buffer, app: &mut App, area: Rect) {
     put(buf, x + 2, area.y, text_end, &facts, dim);
     if !members.is_empty() {
         for (slot, button) in DETAIL_BUTTONS.iter().enumerate() {
-            draw_button(buf, app, (buttons_x + slot as u16 * BUTTON_W, area.y), *button, &target, state);
+            draw_button(buf, app, (buttons_x + slot as u16 * BUTTON_W, area.y), *button, &target, state, true);
         }
     }
 }

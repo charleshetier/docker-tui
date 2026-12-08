@@ -64,11 +64,16 @@ fn press(app: &mut App, keys: &str) {
     }
 }
 
-/// Dessine l'application ; renvoie les lignes de l'écran.
-fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+/// Dessine l'application ; renvoie l'écran, styles compris.
+fn buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
-    let buf = terminal.backend().buffer();
+    terminal.backend().buffer().clone()
+}
+
+/// Dessine l'application ; renvoie les lignes de l'écran.
+fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let buf = buffer(app, width, height);
     (0..height).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
 }
 
@@ -456,12 +461,38 @@ fn the_list_draws_its_groups_and_buttons() {
     let lines = screen(&mut app, 120, 14);
     assert!(lines[0].contains("containers") && lines[0].contains("4 running of 7 containers"), "{}", lines[0]);
     assert!(lines[3].starts_with("▌▾ ▣ blog  0/2"), "{}", lines[3]);
-    assert!(lines[7].starts_with("   ● api-1"), "{}", lines[7]);
+    // Un trait fin descend du chevron le long des containers du projet, et
+    // s'arrête au dernier ; ils sont un peu en retrait de l'en-tête.
+    assert!(lines[4].starts_with(" │  ○ db-1") && lines[5].starts_with(" ╵  ○ web-1"), "{}\n{}", lines[4], lines[5]);
+    assert!(lines[7].starts_with(" │  ● api-1"), "{}", lines[7]);
+    assert!(lines[9].starts_with(" ╵  ○ worker-1"), "{}", lines[9]);
     assert!(lines[7].contains("Up 2 hours") && lines[7].ends_with("■  ↻  $  ✕"), "{}", lines[7]);
     assert!(lines[10].starts_with(" ◐ portainer"), "{}", lines[10]);
     // À côté du détail, la liste ne garde que les noms.
     press(&mut app, "⏎");
     let lines = screen(&mut app, 120, 14);
-    assert!(lines[4].starts_with("   ○ db-1") && !lines[4].contains("Exited"), "{}", lines[4]);
+    assert!(lines[4].starts_with(" │  ○ db-1") && !lines[4].contains("Exited"), "{}", lines[4]);
     assert!(lines[2].contains("Logs"));
+    // Replié, un projet n'a plus de trait sous son chevron.
+    press(&mut app, "⎋c");
+    let lines = screen(&mut app, 120, 14);
+    assert!(lines[3].starts_with("▌▸ ▣ blog") && lines[4].starts_with(" ▾ ▣ shop"), "{}\n{}", lines[3], lines[4]);
+}
+
+#[test]
+fn container_buttons_light_up_under_the_cursor_and_project_buttons_always() {
+    use ratatui::style::Color;
+    let mut app = app();
+    // La couleur du premier bouton de chaque ligne : arrêter, ou démarrer.
+    let firsts = |app: &mut App| -> Vec<Option<Color>> {
+        let buf = buffer(app, 120, 14);
+        (3..12).map(|y| app.hit.buttons.iter().find(|(rect, ..)| rect.y == y).map(|(rect, ..)| buf[(rect.x, rect.y)].fg)).collect()
+    };
+    let (dim, green, red) = (Some(Color::DarkGray), Some(Color::LightGreen), Some(Color::LightRed));
+    // Le curseur est sur l'en-tête de blog : seuls les projets sont en couleur.
+    assert_eq!(firsts(&mut app), [green, dim, dim, red, dim, dim, dim, dim, dim]);
+    // Sur un container, ses boutons s'allument ; ceux des projets ne bougent pas.
+    press(&mut app, "jjjj");
+    assert_eq!(cursor(&app), "shop-api-1");
+    assert_eq!(firsts(&mut app), [green, dim, dim, red, red, dim, dim, dim, dim]);
 }
