@@ -13,6 +13,16 @@ pub struct Docker {
     program: String,
 }
 
+/// Une étape d'une action qui en demande plusieurs à docker.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Une commande.
+    Run(Vec<String>),
+    /// Ce qu'une commande liste, un objet par ligne, est donné à une autre :
+    /// `network ls --quiet …` puis `network rm …`. Rien de listé, rien de lancé.
+    Each { list: Vec<String>, then: Vec<String> },
+}
+
 /// Ce qu'une commande suivie écrit, ligne à ligne, puis sa fin.
 pub enum Chunk {
     /// Une ligne, de la sortie standard ou de la sortie d'erreur : un
@@ -45,7 +55,35 @@ impl Docker {
     fn command(&self, args: &[String]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(args).stdin(Stdio::null());
+        // Compose, à qui l'on nomme un projet, n'a aucun fichier à lire. Il en
+        // lit pourtant un quand COMPOSE_FILE le lui désigne, depuis
+        // l'environnement ou depuis le `.env` du dossier courant : un fichier
+        // en cours d'écriture, invalide, ferait alors tout échouer. Il part donc
+        // d'un dossier vide, sans ces variables.
+        if args.first().is_some_and(|arg| arg == "compose") {
+            command.env_remove("COMPOSE_FILE").env_remove("COMPOSE_ENV_FILES");
+            if let Some(dir) = empty_dir() {
+                command.current_dir(dir);
+            }
+        }
         command
+    }
+
+    /// Déroule les étapes d'une action, dans l'ordre ; la première qui échoue
+    /// arrête tout, et c'est son échec qui est rendu.
+    pub fn perform(&self, steps: &[Step]) -> Result<(), String> {
+        for step in steps {
+            match step {
+                Step::Run(args) => drop(self.output(args)?),
+                Step::Each { list, then } => {
+                    let found: Vec<String> = self.output(list)?.lines().map(str::trim).filter(|line| !line.is_empty()).map(String::from).collect();
+                    if !found.is_empty() {
+                        self.output(&[then.clone(), found].concat())?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Lance une commande et attend sa fin : ce qu'elle a écrit, ou ce qu'elle
@@ -86,6 +124,12 @@ impl Docker {
     }
 }
 
+/// Un dossier à nous, où rien n'est jamais écrit.
+fn empty_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("docker-tui-empty");
+    std::fs::create_dir_all(&dir).ok().map(|()| dir)
+}
+
 /// Lit des lignes jusqu'à la fin du tuyau. Ce qui n'est pas de l'UTF-8 est
 /// gardé au mieux : un log ne se refuse pas.
 fn lines(pipe: impl Read, mut each: impl FnMut(String)) {
@@ -119,6 +163,18 @@ mod tests {
     fn the_complaint_is_the_first_line_that_says_something() {
         assert_eq!(complaint("\nError response from daemon: No such container: web\nmore"), Some("No such container: web".to_string()));
         assert_eq!(complaint("  \n"), None);
+    }
+
+    #[test]
+    fn compose_is_kept_away_from_the_files_of_the_shell() {
+        let args = |args: &[&str]| -> Vec<String> { args.iter().map(|arg| arg.to_string()).collect() };
+        let docker = Docker::new("docker");
+        let compose = docker.command(&args(&["compose", "-p", "shop", "logs"]));
+        assert!(compose.get_envs().any(|(name, value)| name == "COMPOSE_FILE" && value.is_none()));
+        assert!(compose.get_current_dir().is_some_and(|dir| dir.read_dir().is_ok_and(|mut entries| entries.next().is_none())));
+        // Le reste de docker part d'où l'on est, avec l'environnement du shell.
+        let plain = docker.command(&args(&["ps"]));
+        assert!(plain.get_current_dir().is_none() && plain.get_envs().next().is_none());
     }
 
     #[test]

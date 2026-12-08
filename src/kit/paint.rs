@@ -190,20 +190,36 @@ pub fn draw_help(buf: &mut Buffer, area: Rect, shortcuts: &[(&str, &str)], top: 
 }
 
 /// Message éphémère (copie, action, erreur) : une pastille en bas à droite,
-/// par-dessus la vue.
+/// par-dessus la vue. Une erreur de docker est souvent plus longue que
+/// l'écran : elle se replie, sur trois lignes au plus, plutôt que d'être coupée.
 pub fn draw_flash(buf: &mut Buffer, area: Rect, shown: Option<(&str, bool)>) {
     let Some((text, error)) = shown else { return };
     let room = area.width.saturating_sub(4) as usize;
-    let text: String = text.chars().take(room).collect();
-    let text = format!(" {text} ");
+    if room == 0 {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let most = if error { 3.min(area.height as usize) } else { 1 };
+    let mut lines: Vec<String> = chars.chunks(room).take(most).map(|line| line.iter().collect()).collect();
+    if chars.len() > room * most
+        && let Some(last) = lines.last_mut()
+    {
+        last.pop();
+        last.push('…');
+    }
     let color = if error { Color::LightRed } else { Color::LightGreen };
     let style = Style::new().fg(color).bg(PANEL_BG).add_modifier(Modifier::BOLD);
-    let (y, end) = (area.bottom() - 1, area.right() - 1);
-    let x = end.saturating_sub(width(&text)).max(area.x);
-    for cell_x in x..end {
-        buf[(cell_x, y)].reset();
+    let wide = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
+    let end = area.right() - 1;
+    for (i, line) in lines.iter().enumerate() {
+        let text = format!(" {line:<wide$} ");
+        let y = area.bottom() - (lines.len() - i) as u16;
+        let x = end.saturating_sub(width(&text)).max(area.x);
+        for cell_x in x..end {
+            buf[(cell_x, y)].reset();
+        }
+        put(buf, x, y, end, &text, style);
     }
-    put(buf, x, y, end, &text, style);
 }
 
 /// Ce que dit le champ de recherche : l'occurrence où l'on se trouve et leur
@@ -248,6 +264,19 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn a_long_error_wraps_instead_of_being_cut() {
+        let area = Rect::new(0, 0, 24, 4);
+        let rows = |buf: &Buffer| -> Vec<String> { (0..4).map(|y| (0..24).map(|x| buf[(x, y)].symbol()).collect::<String>().trim().to_string()).collect() };
+        let mut buf = Buffer::empty(area);
+        draw_flash(&mut buf, area, Some(("failed to parse compose.yml: line 25", true)));
+        assert_eq!(rows(&buf), ["", "", "failed to parse comp", "ose.yml: line 25"]);
+        // Ce qui n'est pas une erreur tient sur une ligne, coupé s'il le faut.
+        let mut buf = Buffer::empty(area);
+        draw_flash(&mut buf, area, Some(("Copied: registry.example.com/shop/api", false)));
+        assert_eq!(rows(&buf), ["", "", "", "Copied: registry.ex…"]);
     }
 
     #[test]

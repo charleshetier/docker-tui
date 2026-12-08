@@ -175,11 +175,42 @@ fn removing_asks_first() {
     assert_eq!(app.ran.pop().unwrap(), ["rm", "--force", "blog-db-1"]);
     press(&mut app, "dvy");
     assert_eq!(app.ran.pop().unwrap(), ["rm", "--volumes", "blog-db-1"]);
-    // Un projet entier se retire comme compose le fait.
-    press(&mut app, "kddy");
-    assert_eq!(app.ran.pop().unwrap(), ["compose", "-p", "blog", "down"]);
-    press(&mut app, "dvy");
-    assert_eq!(app.ran.pop().unwrap(), ["compose", "-p", "blog", "down", "--volumes"]);
+}
+
+#[test]
+fn a_project_is_removed_without_reading_any_compose_file() {
+    let mut app = app();
+    // Rien ne tourne dans blog : ses containers, puis les réseaux qui portent son étiquette.
+    press(&mut app, "ddy");
+    let blog = "label=com.docker.compose.project=blog";
+    assert_eq!(
+        app.ran.drain(..).collect::<Vec<_>>(),
+        [
+            vec!["rm", "blog-db-1", "blog-web-1"],
+            vec!["network", "ls", "--quiet", "--filter", blog],
+            vec!["network", "rm"],
+        ]
+    );
+    // Ce qui tourne est arrêté d'abord, comme `compose down` le fait ; d v
+    // retire aussi les volumes, anonymes et nommés.
+    press(&mut app, "jjjdv");
+    assert_eq!(cursor(&app), "shop");
+    assert!(screen(&mut app, 100, 14).last().unwrap().contains("Remove project shop and its volumes?"));
+    press(&mut app, "y");
+    let shop = "label=com.docker.compose.project=shop";
+    assert_eq!(
+        app.ran.drain(..).collect::<Vec<_>>(),
+        [
+            vec!["stop", "shop-api-1", "shop-web-1"],
+            vec!["rm", "--volumes", "shop-api-1", "shop-web-1", "shop-worker-1"],
+            vec!["network", "ls", "--quiet", "--filter", shop],
+            vec!["network", "rm"],
+            vec!["volume", "ls", "--quiet", "--filter", shop],
+            vec!["volume", "rm"],
+        ]
+    );
+    // Compose n'y est pour rien : aucun fichier n'est lu.
+    assert!(!app.ran.iter().flatten().any(|arg| arg == "compose"));
 }
 
 #[test]
@@ -282,25 +313,29 @@ fn in_the_terminal_every_key_goes_to_the_shell() {
 }
 
 #[test]
-fn a_click_on_a_container_opens_its_logs() {
+fn a_click_selects_and_enter_opens() {
     let mut app = app();
     let lines = screen(&mut app, 120, 16);
     let y = lines.iter().position(|line| line.contains("web-1") && line.contains("Up")).unwrap() as u16;
+    // Un clic déplace le curseur et n'ouvre rien : le détail est à une Entrée de là.
     click(&mut app, 10, y);
     assert_eq!(cursor(&app), "shop-web-1");
+    assert!(app.detail.is_none() && app.ran.is_empty());
+    press(&mut app, "⏎");
     assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Logs));
-    // Depuis un autre onglet, un clic sur un autre container revient aux logs.
+    // Seul un détail déjà ouvert suit le clic, sur l'onglet où l'on est.
     press(&mut app, "I");
     screen(&mut app, 120, 16);
+    app.ran.clear();
     click(&mut app, 10, y - 1);
     assert_eq!(cursor(&app), "shop-api-1");
-    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Logs));
+    assert_eq!(app.detail.as_ref().map(|detail| (detail.target.clone(), detail.tab)), Some((Target::Container("shop-api-1".to_string()), Tab::Inspect)));
     // Un clic sur un onglet y passe.
     let lines = screen(&mut app, 120, 16);
-    let x = lines[2].find("Inspect").unwrap();
+    let x = lines[2].find("Logs").unwrap();
     let x = lines[2][..x].chars().count() as u16;
     click(&mut app, x, 2);
-    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Inspect));
+    assert_eq!(app.detail.as_ref().map(|detail| detail.tab), Some(Tab::Logs));
 }
 
 #[test]

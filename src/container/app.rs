@@ -13,7 +13,7 @@ use ratatui::style::{Color, Style};
 use crate::container::model::{self, Container, Row, Stat, State, Target, View};
 use crate::container::ui;
 use crate::kit::ansi::{self, Styled};
-use crate::kit::docker::{Chunk, Docker, Stream};
+use crate::kit::docker::{Chunk, Docker, Step, Stream};
 use crate::kit::find::Needle;
 use crate::kit::notice::{Clipboard, Flash};
 use crate::kit::pager::Pager;
@@ -63,10 +63,11 @@ pub enum Menu {
     View,
 }
 
-/// Une commande docker prête à partir, et ce qu'on en dit.
+/// Une action prête à partir, et ce qu'on en dit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Planned {
-    pub args: Vec<String>,
+    /// Les commandes docker qui la font, dans l'ordre.
+    pub steps: Vec<Step>,
     /// Containers concernés : ils portent l'indicateur tant qu'elle tourne.
     pub names: Vec<String>,
     /// « Stopping », affiché en attendant.
@@ -774,7 +775,7 @@ impl App {
         let names = |keep: &dyn Fn(&Container) -> bool| -> Vec<String> { members.iter().filter(|c| keep(c)).map(|c| c.name.clone()).collect() };
         let planned = |command: &[&str], names: Vec<String>, doing: &'static str, done: &str| {
             let done = format!("{done} {}", App::subject(&targets, &names));
-            Planned { args: [strings(command), names.clone()].concat(), names, doing, done }
+            Planned { steps: vec![Step::Run([strings(command), names.clone()].concat())], names, doing, done }
         };
         Ok(match verb {
             Verb::Toggle => match names(&|c| c.is_up()) {
@@ -792,11 +793,26 @@ impl App {
             Verb::Remove { force, volumes } => {
                 let flags: Vec<&str> = [(force, "--force"), (volumes, "--volumes")].iter().filter(|(on, _)| *on).map(|(_, flag)| *flag).collect();
                 match &targets[..] {
-                    // Un projet entier se retire comme compose le fait : ses réseaux partent avec lui.
+                    // Un projet entier se retire comme `compose down` le ferait : ses
+                    // containers arrêtés puis retirés, ses réseaux avec eux. Mais
+                    // tout est retrouvé par l'étiquette que compose y a posée, sans
+                    // passer par lui : il n'y a pas de fichier compose à lire, donc
+                    // aucun qui puisse manquer ou être invalide.
                     [Target::Project(project)] => {
-                        let down = [&["compose", "-p", project.as_str(), "down"][..], if volumes { &["--volumes"][..] } else { &[][..] }].concat();
-                        let done = format!("Removed project {project}");
-                        Planned { args: strings(&down), names: names(&|_| true), doing: "Removing", done }
+                        let label = format!("label=com.docker.compose.project={project}");
+                        let (all, up) = (names(&|_| true), names(&|c| c.is_up()));
+                        let listed = |kind: &str| Step::Each { list: strings(&[kind, "ls", "--quiet", "--filter", &label]), then: strings(&[kind, "rm"]) };
+                        let remove = if volumes { strings(&["rm", "--volumes"]) } else { strings(&["rm"]) };
+                        let mut steps = Vec::new();
+                        if !up.is_empty() {
+                            steps.push(Step::Run([strings(&["stop"]), up].concat()));
+                        }
+                        steps.push(Step::Run([remove, all.clone()].concat()));
+                        steps.push(listed("network"));
+                        if volumes {
+                            steps.push(listed("volume"));
+                        }
+                        Planned { steps, names: all, doing: "Removing", done: format!("Removed project {project}") }
                     }
                     _ => planned(&[&["rm"][..], &flags[..]].concat(), names(&|_| true), "Removing", "Removed"),
                 }
@@ -820,12 +836,17 @@ impl App {
         }
     }
 
-    /// Lance une commande docker sur un fil à part ; ses containers portent
+    /// Lance une action sur un fil à part ; ses containers portent
     /// l'indicateur jusqu'à ce qu'elle ait fini.
     fn launch(&mut self, planned: Planned) {
         self.anchor = None;
         if self.dry {
-            self.ran.push(planned.args);
+            for step in planned.steps {
+                match step {
+                    Step::Run(args) => self.ran.push(args),
+                    Step::Each { list, then } => self.ran.extend([list, then]),
+                }
+            }
             return;
         }
         for name in &planned.names {
@@ -833,7 +854,7 @@ impl App {
         }
         let (docker, tx) = (self.docker.clone(), self.tx.clone());
         thread::spawn(move || {
-            let result = docker.output(&planned.args).map(drop);
+            let result = docker.perform(&planned.steps);
             let _ = tx.send(Msg::Done { planned, result });
         });
     }
@@ -1139,11 +1160,11 @@ impl App {
             },
             Action::TermKey(key) => self.term_key(key),
             Action::ClickRow(row) => {
-                // Un clic sur un container ouvre son détail, sur ses logs.
+                // Un clic sélectionne sans rien ouvrir : Entrée ouvre. Seul un
+                // détail déjà ouvert suit le clic, comme il suit le curseur.
                 self.typing = false;
                 self.anchor = None;
-                (self.cursor, self.reveal) = (row.min(self.rows.len().saturating_sub(1)), true);
-                self.open(Some(Tab::Logs));
+                self.move_cursor(row);
             }
             Action::ClickFold(project) => self.fold(project),
             Action::ClickButton(button, target) => {

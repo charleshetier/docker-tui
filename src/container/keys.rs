@@ -145,7 +145,7 @@ pub fn on_mouse(app: &App, mouse: MouseEvent) -> Option<Action> {
                 return Some(Action::OpenTab(*tab));
             }
             if hit.list.contains(pos) {
-                // Sous la dernière ligne de la liste, il n'y a rien à ouvrir.
+                // Sous la dernière ligne de la liste, il n'y a rien à sélectionner.
                 let row = *hit.list_rows.get((mouse.row - hit.list.y) as usize)?;
                 return Some(Action::ClickRow(row));
             }

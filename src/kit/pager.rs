@@ -120,6 +120,7 @@ impl Pager {
                 1 => "1 line selected".to_string(),
                 count => format!("{} lines selected", thousands(count)),
             },
+            (None, true) if self.lines.len() == 1 => "1 line".to_string(),
             (None, true) => format!("{} lines", thousands(self.lines.len())),
             (None, false) => format!("line {} of {}", thousands(self.top + 1), thousands(self.lines.len())),
         }

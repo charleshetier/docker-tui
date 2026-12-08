@@ -8,7 +8,7 @@ More tools will come on the same core: `dockerimage`, `dockervolume`, `dockernet
 
 ## Install
 
-You need [Rust](https://rustup.rs) 1.88 or newer, and `docker` on your `PATH`. The logs and the removal of a whole compose project go through `docker compose`.
+You need [Rust](https://rustup.rs) 1.88 or newer, and `docker` on your `PATH`. The logs of a whole compose project go through `docker compose`; nothing else does.
 
 Straight from GitHub:
 
@@ -73,7 +73,7 @@ The compose projects come first, each under its header, then the containers that
 
 ### Acting on containers
 
-Every line ends with its buttons, for the mouse, and every button has its key.
+Every line ends with its buttons, for the mouse, and every button has its key. A button keeps its colour on every line, whichever the cursor is on: red stops and removes, green starts, blue restarts.
 
 | | |
 |---|---|
@@ -86,15 +86,17 @@ Every line ends with its buttons, for the mouse, and every button has its key.
 
 Removing asks first: `y` confirms, any other key gives up.
 
-On the header of a project, the action is for all its containers: `s` stops those that run, or starts them all when none does. `dd` there removes the project the way compose does (`docker compose down`, networks included), and `dv` its volumes too.
+On the header of a project, the action is for all its containers: `s` stops those that run, or starts them all when none does. `dd` there removes the project as `docker compose down` would — its containers stopped then removed, its networks with them — and `dv` its volumes too.
+
+No compose file is read for that: the containers, networks and volumes of a project are found by the label compose put on them. A project is removed just the same when its `docker-compose.yml` is gone, moved, or half written and invalid.
 
 `V` selects lines, as it does in an editor: `j` and `k` extend the selection, the action then applies to every container in it, and `Esc` drops it.
 
-While docker works, the container wears a spinner and says what is happening to it — `Stopping…` — and the outcome is said in the corner, an error in red with docker's own words.
+While docker works, the container wears a spinner and says what is happening to it — `Stopping…` — and the outcome is said in the corner, an error in red with docker's own words, wrapped rather than cut when they are long.
 
 ### The detail
 
-`Enter` on a container, or a click on it, opens its detail beside the list. It has three tabs, and the initial of each is its key:
+`Enter` on a container opens its detail beside the list. It has three tabs, and the initial of each is its key:
 
 ```text
  ◆ containers        5/8 running │ ● shop-web-1  nginx:1.27-alpine · Up 2 hours (healthy) · 8080:8  ■  ↻  ‖  ✕
@@ -131,7 +133,9 @@ A shell stays open until you close it or quit the tool: leave a container, come 
 
 ### The mouse
 
-A click on a container opens its detail, on the logs. A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it.
+A click selects, `Enter` opens. Clicking a container, or the header of a project, moves the cursor there and opens nothing: the detail is one `Enter` away, as it is from the keyboard. Only a detail that is already open follows the click, on the tab it shows.
+
+A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it.
 
 ## Options
 

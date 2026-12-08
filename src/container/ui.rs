@@ -416,14 +416,15 @@ fn draw_row(buf: &mut Buffer, app: &mut App, cols: &Columns, (x0, y): (u16, u16)
             if group && matches!(button, Button::Open(_)) {
                 continue;
             }
-            draw_button(buf, app, (x + slot as u16 * BUTTON_W, y), *button, &target, (any_up, any_paused), current);
+            draw_button(buf, app, (x + slot as u16 * BUTTON_W, y), *button, &target, (any_up, any_paused));
         }
     }
 }
 
-/// Dessine un bouton et note où il se clique. Hors de la ligne du curseur, les
-/// boutons restent en retrait : ils sont là sans prendre le regard.
-fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Button, target: &Target, (up, paused): (bool, bool), lit: bool) {
+/// Dessine un bouton et note où il se clique. Sa couleur dit ce qu'il fait, et
+/// ne dépend pas de la ligne où est le curseur : un bouton se reconnaît
+/// partout au premier regard.
+fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Button, target: &Target, (up, paused): (bool, bool)) {
     let glyphs = glyphs(app);
     let (glyph, tint) = match button {
         Button::Do(Verb::Toggle) if up => (glyphs.stop, Color::LightRed),
@@ -434,7 +435,7 @@ fn draw_button(buf: &mut Buffer, app: &mut App, (x, y): (u16, u16), button: Butt
         Button::Do(Verb::Remove { .. }) => (glyphs.trash, Color::LightRed),
         Button::Open(_) => (glyphs.terminal, Color::White),
     };
-    put(buf, x, y, x + BUTTON_W, glyph, Style::new().fg(if lit { tint } else { DIM }));
+    put(buf, x, y, x + BUTTON_W, glyph, Style::new().fg(tint));
     app.hit.buttons.push((Rect::new(x, y, BUTTON_W - 1, 1), button, target.clone()));
 }
 
@@ -468,7 +469,7 @@ fn draw_detail_header(buf: &mut Buffer, app: &mut App, area: Rect) {
     put(buf, x + 2, area.y, text_end, &facts, dim);
     if !members.is_empty() {
         for (slot, button) in DETAIL_BUTTONS.iter().enumerate() {
-            draw_button(buf, app, (buttons_x + slot as u16 * BUTTON_W, area.y), *button, &target, state, true);
+            draw_button(buf, app, (buttons_x + slot as u16 * BUTTON_W, area.y), *button, &target, state);
         }
     }
 }
@@ -682,8 +683,8 @@ fn draw_menu(buf: &mut Buffer, app: &App, area: Rect, menu: Menu) {
         Menu::Delete if project => (
             " Remove ",
             vec![
-                MenuRow::new("dd", "the project: its containers and networks (compose down)", true),
-                MenuRow::new("dv", "the project, and its volumes", true),
+                MenuRow::new("dd", "the project: its containers and its networks", true),
+                MenuRow::new("dv", "the project, and its volumes too", true),
             ],
         ),
         Menu::Delete => (
