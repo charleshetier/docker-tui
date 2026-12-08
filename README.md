@@ -63,6 +63,7 @@ The compose projects come first, each under its header, then the containers that
 | `j` `k` `↑` `↓` | move |
 | `g` `G` | top, bottom |
 | `PgUp` `PgDn` `Space` | a page; `Ctrl+U` `Ctrl+D` half a page |
+| `Tab` `Shift+Tab` | go to the header of the next, previous compose project |
 | `Enter` | open the detail of the line, on its logs |
 | `c` | collapse the compose project under the cursor behind its header, or expand it |
 | `C` | expand all |
@@ -119,7 +120,7 @@ While docker works, the container wears a spinner and says what is happening to 
 - `T`, a **terminal**: a shell inside the container, `bash` if it has one and `sh` otherwise.
 - `I`, what `docker inspect` says of it.
 
-`Tab` and `Shift+Tab` go to the next and previous container without leaving the detail, on the same tab. The keys of the containers — `s`, `r`, `p`, `d`, `y` — work there as in the list, and the buttons are in the header. `Esc` or `q` closes the detail.
+With the detail open, `Tab` and `Shift+Tab` go to the next and previous container instead, without leaving the detail, on the same tab. The keys of the containers — `s`, `r`, `p`, `d`, `y` — work there as in the list, and the buttons are in the header. `Esc` or `q` closes the detail.
 
 The detail of a compose project — `Enter` on its header — is the logs of all its containers together, each line behind the name of its container, in a colour of its own.
 

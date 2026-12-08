@@ -63,7 +63,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("g G", "top, bottom · in the logs, G follows them again"),
     ("PgUp PgDn Space", "a page · Ctrl+U Ctrl+D half a page"),
     ("Enter", "open the detail, on its logs"),
-    ("Tab Shift+Tab", "next, previous container without leaving the detail"),
+    ("Tab Shift+Tab", "next, previous compose project · in the detail, container"),
     ("1 2", "the list alone, the detail"),
     ("q Esc", "go back · q quits from the list"),
     ("", "Containers"),

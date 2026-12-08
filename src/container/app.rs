@@ -100,7 +100,8 @@ pub enum Action {
     ToggleWrap,
     Find,
     Step(isize),
-    /// Le container voisin, sans quitter le détail.
+    /// Le voisin, un niveau au-dessus : le container voisin sans quitter le
+    /// détail, ou depuis la liste le projet compose voisin.
     Sibling(isize),
     Refresh,
     Menu(Menu),
@@ -1060,12 +1061,13 @@ impl App {
                     Some(true) => {}
                 }
             }
-            Action::Sibling(direction) => {
-                if self.detail.is_some() {
+            Action::Sibling(direction) => match self.detail.is_some() {
+                true => {
                     self.typing = false;
                     self.move_cursor(self.cursor.saturating_add_signed(direction));
                 }
-            }
+                false => self.go_project(direction),
+            },
             Action::Refresh => {
                 self.refresh();
                 if self.detail.is_some() {
@@ -1191,6 +1193,29 @@ impl App {
                     pager.scroll(delta);
                 }
             }
+        }
+    }
+
+    /// Va à l'en-tête du projet compose suivant ou précédent. Depuis un
+    /// container, c'est le voisin de son projet, pas son propre en-tête ;
+    /// depuis un container seul, le précédent est le dernier projet.
+    fn go_project(&mut self, direction: isize) {
+        let headers: Vec<usize> = (0..self.rows.len()).filter(|&row| matches!(self.rows[row], Row::Group { .. })).collect();
+        if headers.is_empty() {
+            return self.flash.set(if self.view.grouped { "No compose project here" } else { "Not grouped by compose project: v g groups" });
+        }
+        let inside = matches!(self.rows.get(self.cursor), Some(Row::Group { .. } | Row::Item { nested: true, .. }));
+        let to = match direction > 0 {
+            true => headers.iter().find(|&&header| header > self.cursor),
+            false => {
+                // Le projet où l'on est commence à son en-tête : le précédent est avant lui.
+                let own = headers.iter().rev().find(|&&header| header <= self.cursor).filter(|_| inside);
+                let limit = own.copied().unwrap_or(self.cursor);
+                headers.iter().rev().find(|&&header| header < limit)
+            }
+        };
+        if let Some(&row) = to {
+            self.move_cursor(row);
         }
     }
 

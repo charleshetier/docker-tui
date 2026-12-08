@@ -32,7 +32,9 @@ Keys: ↑↓ j k move · Enter open the detail on its logs · q or Esc go back
       V select lines: the action then applies to all of them
       c collapse or expand a compose project · C expand all
       v view, then g group by project · a stopped containers · t timestamps
-      L logs · T terminal · I inspect; Tab Shift+Tab next / previous container
+      Tab Shift+Tab next / previous compose project
+      L logs · T terminal · I inspect; there, Tab Shift+Tab next / previous
+        container without leaving the detail
       in the terminal, the keys go to the shell: Ctrl+\\ then Ctrl+N gives
         them back, i a or Enter hands them over again
       / search, then n N next / previous match, Esc to clear

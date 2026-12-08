@@ -51,13 +51,14 @@ fn app() -> App {
 }
 
 /// Tape des touches : chaque caractère en est une, `⏎` vaut Entrée, `⎋` Échap,
-/// `⇥` Tab.
+/// `⇥` Tab, `⇤` Maj+Tab.
 fn press(app: &mut App, keys: &str) {
     for c in keys.chars() {
         let code = match c {
             '⏎' => KeyCode::Enter,
             '⎋' => KeyCode::Esc,
             '⇥' => KeyCode::Tab,
+            '⇤' => KeyCode::BackTab,
             c => KeyCode::Char(c),
         };
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -123,6 +124,38 @@ fn a_project_collapses_behind_its_header() {
     assert_eq!(names(&app).len(), 9);
     press(&mut app, "cggcC");
     assert_eq!(names(&app).len(), 9);
+}
+
+#[test]
+fn tab_goes_from_project_to_project_in_the_list() {
+    let mut app = app();
+    press(&mut app, "⇥");
+    assert_eq!(cursor(&app), "shop");
+    // Il n'y a pas de projet après le dernier : on y reste.
+    press(&mut app, "⇥");
+    assert_eq!(cursor(&app), "shop");
+    press(&mut app, "⇤");
+    assert_eq!(cursor(&app), "blog");
+    // Depuis un container, le voisin est celui de son projet, pas son propre en-tête.
+    press(&mut app, "jjjjj");
+    assert_eq!(cursor(&app), "shop-web-1");
+    press(&mut app, "⇤");
+    assert_eq!(cursor(&app), "blog");
+    press(&mut app, "j⇥");
+    assert_eq!(cursor(&app), "shop");
+    // Depuis un container seul, le précédent est le dernier projet.
+    press(&mut app, "G⇤");
+    assert_eq!(cursor(&app), "shop");
+    // Rien ne s'ouvre en chemin, et un projet replié reste une étape.
+    assert!(app.detail.is_none() && app.ran.is_empty());
+    press(&mut app, "c⇤⇥");
+    assert_eq!(cursor(&app), "shop");
+    // Sans regroupement, il n'y a pas d'en-tête où aller : c'est dit.
+    press(&mut app, "vg");
+    let at = cursor(&app);
+    press(&mut app, "⇥⇤");
+    assert_eq!(cursor(&app), at);
+    assert_eq!(app.flash(), Some(("Not grouped by compose project: v g groups", false)));
 }
 
 #[test]
