@@ -171,7 +171,12 @@ impl Pager {
 
     /// Avance d'une part de page : `part` vaut 1 pour une page, 2 pour une demie.
     pub fn page(&mut self, direction: isize, part: usize) {
-        self.scroll(direction * (self.height.saturating_sub(1) / part).max(1) as isize);
+        self.scroll(direction * self.page_size(part));
+    }
+
+    /// Lignes d'une part de page.
+    fn page_size(&self, part: usize) -> isize {
+        (self.height.saturating_sub(1) / part).max(1) as isize
     }
 
     pub fn go_top(&mut self) {
@@ -277,8 +282,8 @@ impl Pager {
         }
     }
 
-    /// Des lignes entières sont en train d'être prises : `j` et `k` étendent
-    /// la sélection au lieu de faire défiler.
+    /// Des lignes entières sont en train d'être prises : `j` `k`, `g` `G` et
+    /// les pages étendent la sélection au lieu de faire défiler.
     pub fn picks_lines(&self) -> bool {
         self.pick.is_some_and(|pick| pick.whole)
     }
@@ -289,11 +294,47 @@ impl Pager {
         let Some(pick) = &mut self.pick else { return };
         pick.head.0 = pick.head.0.saturating_add_signed(delta).min(last);
         let to = pick.head.0;
-        if to < self.top {
-            self.top = to;
-        } else if to >= self.top + self.height {
-            self.top = to + 1 - self.height;
+        self.keep_in_view(to);
+    }
+
+    /// Étend ou réduit la sélection d'une part de page, comme `page` fait défiler.
+    pub fn pick_page(&mut self, direction: isize, part: usize) {
+        self.pick_move(direction * self.page_size(part));
+    }
+
+    /// Étend la sélection jusqu'à la première ligne (`direction` négatif) ou
+    /// jusqu'à la dernière.
+    pub fn pick_end(&mut self, direction: isize) {
+        self.pick_move(if direction < 0 { isize::MIN } else { isize::MAX });
+    }
+
+    /// Passe à l'autre bout de la sélection, comme `o` en mode visuel : c'est
+    /// lui que `j` et `k` déplacent ensuite, et le début se choisit ainsi.
+    pub fn pick_swap(&mut self) {
+        let Some(pick) = &mut self.pick else { return };
+        (pick.anchor, pick.head) = (pick.head, pick.anchor);
+        let to = pick.head.0;
+        self.keep_in_view(to);
+    }
+
+    /// Amène une ligne en vue en défilant le moins possible : en haut si elle
+    /// était au-dessus, en bas si elle était dessous, repliée ou non.
+    fn keep_in_view(&mut self, line: usize) {
+        if line < self.top || line >= self.lines.len() {
+            self.top = self.top.min(line);
+            return;
         }
+        // La première ligne à montrer pour que celle-ci tienne encore en bas.
+        let room = self.area.width as usize;
+        let (mut first, mut used) = (line, rows_of(&self.lines[line].text, room, self.wrap));
+        while first > self.top {
+            used += rows_of(&self.lines[first - 1].text, room, self.wrap);
+            if used > self.height {
+                break;
+            }
+            first -= 1;
+        }
+        self.top = first;
     }
 
     /// Ligne et rang du caractère sous un point, d'après le dernier rendu.
@@ -603,6 +644,57 @@ mod tests {
         pager.pick_move(-1);
         assert_eq!(pager.picked().as_deref(), Some("one\ntwo"));
         assert_eq!(pager.position(), "2 lines selected");
+    }
+
+    #[test]
+    fn picked_lines_reach_the_ends_and_start_where_one_wants() {
+        let lines: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+        let mut pager = pager(&lines.iter().map(String::as_str).collect::<Vec<_>>(), 100);
+        // Tout le texte : du début, `V` puis `G`.
+        pager.go_top();
+        shown(&mut pager, 10, 3, false);
+        pager.pick_start();
+        pager.pick_end(1);
+        assert_eq!(pager.picked().map(|text| text.lines().count()), Some(10));
+        assert_eq!(pager.position(), "10 lines selected");
+        // La dernière ligne prise est en vue, et ce qui arrive ne déplace rien.
+        pager.push(Styled::plain("line 11", Style::new()));
+        assert_eq!(shown(&mut pager, 10, 3, false), ["line 8", "line 9", "line 10"]);
+        // De la fin, `g` remonte jusqu'à la première.
+        pager.pick = None;
+        pager.go_bottom();
+        shown(&mut pager, 10, 3, false);
+        pager.pick_start();
+        pager.pick_end(-1);
+        assert_eq!(pager.picked().map(|text| text.lines().count()), Some(9));
+        assert_eq!(shown(&mut pager, 10, 3, false), ["line 1", "line 2", "line 3"]);
+        // Une page à la fois : deux lignes sur un écran de trois.
+        pager.pick = None;
+        pager.pick_start();
+        pager.pick_page(1, 1);
+        assert_eq!(pager.picked().as_deref(), Some("line 1\nline 2\nline 3"));
+        // À l'autre bout, `j` retire la première ligne : la sélection commence à la deuxième.
+        pager.pick_swap();
+        pager.pick_move(1);
+        assert_eq!(pager.picked().as_deref(), Some("line 2\nline 3"));
+        // Revenu au premier bout, elle s'étend de nouveau vers le bas.
+        pager.pick_swap();
+        pager.pick_move(1);
+        assert_eq!(pager.picked().as_deref(), Some("line 2\nline 3\nline 4"));
+    }
+
+    #[test]
+    fn the_end_of_picked_lines_stays_in_view_when_they_wrap() {
+        let mut pager = pager(&["abcdefgh", "ijklmnop", "qr", "st"], 100);
+        pager.go_top();
+        assert_eq!(shown(&mut pager, 4, 3, true), ["abcd", "efgh", "ijkl"]);
+        pager.pick_start();
+        // La troisième ligne tient en bas avec la deuxième, sur ses deux rangées.
+        pager.pick_move(2);
+        assert_eq!(shown(&mut pager, 4, 3, true), ["ijkl", "mnop", "qr"]);
+        // Une ligne se montre depuis son début : la deuxième ne tient plus au-dessus.
+        pager.pick_end(1);
+        assert_eq!(shown(&mut pager, 4, 3, true), ["qr", "st", ""]);
     }
 
     #[test]

@@ -116,9 +116,11 @@ While docker works, the container wears a spinner and says what is happening to 
                                  │INFO  heartbeat 1 at 21:11:44
 ```
 
-- `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines, from the first one shown, and `y` copies them; the mouse selects too, and copies by itself (see below).
+- `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines and `y` copies them; the mouse selects too, and copies by itself (see below for both).
 - `T`, a **terminal**: a shell inside the container, `bash` if it has one and `sh` otherwise.
 - `I`, what `docker inspect` says of it.
+
+`V` takes the first line shown, as it does in an editor with the cursor there. `j` and `k` extend the selection, `g` and `G` take it to the first line and to the last, the page keys a page further. `o` goes to its other end, and the same keys then move that end: `V` `j` `o` `j` starts at the second line shown instead of the first, which is the way to choose where it starts when the logs are at their end and no line can be scrolled to the top. All the logs are `g` `V` `G`. `y` copies the selection, `Esc` or `V` drops it.
 
 With the detail open, `Tab` and `Shift+Tab` go to the next and previous container instead, without leaving the detail, on the same tab. The keys of the containers — `s`, `r`, `p`, `d`, `y` — work there as in the list, and the buttons are in the header. `Esc` or `q` closes the detail.
 

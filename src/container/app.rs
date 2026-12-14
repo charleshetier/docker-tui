@@ -1019,7 +1019,10 @@ impl App {
                     }
                     Some(_) => {
                         if let Some(pager) = self.pager() {
-                            pager.page(direction, part);
+                            match pager.picks_lines() {
+                                true => pager.pick_page(direction, part),
+                                false => pager.page(direction, part),
+                            }
                         }
                     }
                 }
@@ -1029,7 +1032,11 @@ impl App {
                 true => {
                     self.scroll_terminal(-(isize::MAX / 2));
                     if let Some(pager) = self.pager() {
-                        pager.go_top();
+                        // Des lignes sélectionnées : la sélection va jusqu'au bout.
+                        match pager.picks_lines() {
+                            true => pager.pick_end(-1),
+                            false => pager.go_top(),
+                        }
                     }
                 }
             },
@@ -1038,7 +1045,10 @@ impl App {
                 true => {
                     self.scroll_terminal(isize::MAX / 2);
                     if let Some(pager) = self.pager() {
-                        pager.go_bottom();
+                        match pager.picks_lines() {
+                            true => pager.pick_end(1),
+                            false => pager.go_bottom(),
+                        }
                     }
                 }
             },
@@ -1134,6 +1144,12 @@ impl App {
                 self.rebuild(self.cursor_target());
             }
             Action::Run(verb) => self.run(verb),
+            // Des lignes sélectionnées : `o` passe à l'autre bout, comme en mode visuel.
+            Action::Browse if self.pager().is_some_and(|pager| pager.picks_lines()) => {
+                if let Some(pager) = self.pager() {
+                    pager.pick_swap();
+                }
+            }
             Action::Browse => self.browse(),
             Action::GoLevel(1) => self.close(),
             Action::GoLevel(_) => {

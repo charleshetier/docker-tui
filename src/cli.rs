@@ -39,6 +39,8 @@ Keys: ↑↓ j k move · Enter open the detail on its logs · q or Esc go back
         them back, i a or Enter hands them over again
       / search, then n N next / previous match, Esc to clear
       y copy, then y name · i id · h short id · m image · p ports
+      in the logs, V selects lines from the first one shown: j k g G extend,
+        o goes to the other end, y copies; g V G takes them all
       drag the mouse over the logs to select text: it is copied on release
       z wrap or cut the long lines · ←→ h l scroll sideways · PgUp PgDn g G
       R read again from docker · ? all shortcuts · Ctrl+C quit";

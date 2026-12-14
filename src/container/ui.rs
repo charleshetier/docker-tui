@@ -83,6 +83,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("h l ← →", "scroll sideways"),
     ("z", "wrap or cut the long lines"),
     ("V", "select lines of the logs, then y copies them"),
+    ("j k g G", "with lines selected: extend, to the first, the last"),
+    ("o", "with lines selected: the other end, to move the start"),
     ("Drag on the logs", "select text: it is copied when the button is released"),
     ("", "Everywhere"),
     ("/", "search, then n N next, previous · Esc clears"),

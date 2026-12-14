@@ -451,6 +451,33 @@ fn logs_are_searched_and_their_lines_copied() {
     press(&mut app, "⎋ggVjy");
     assert_eq!(app.clipboard.taken(), Some("INFO request 1\nINFO request 2"));
     assert!(app.detail.as_ref().unwrap().logs.pick.is_none());
+    // Du début, V puis G prend tout, comme ggVG.
+    press(&mut app, "ggVG");
+    assert!(screen(&mut app, 120, 12)[2].ends_with("30 lines selected"));
+    press(&mut app, "y");
+    assert_eq!(app.clipboard.taken().map(|text| text.lines().count()), Some(30));
+    assert_eq!(app.flash(), Some(("Copied 30 lines", false)));
+    // o passe à l'autre bout : j y retire la première ligne, et la sélection
+    // commence à la deuxième. Aucun navigateur ne s'ouvre.
+    press(&mut app, "ggVjjoj");
+    assert_eq!(app.flash(), Some(("Copied 30 lines", false)));
+    press(&mut app, "y");
+    assert_eq!(app.clipboard.taken(), Some("INFO request 2\nINFO request 3"));
+    // À la fin des logs aussi, là où aucune ligne ne peut plus monter en haut.
+    press(&mut app, "G");
+    let lines = screen(&mut app, 120, 12);
+    assert!(lines[3].ends_with("INFO request 22"), "{}", lines[3]);
+    press(&mut app, "VjojGy");
+    assert_eq!(app.clipboard.taken().and_then(|text| text.lines().next()), Some("INFO request 23"));
+    assert_eq!(app.clipboard.taken().and_then(|text| text.lines().last()), Some("ERROR request 30 failed"));
+    // g remonte jusqu'à la première ligne, les pages étendent d'autant.
+    screen(&mut app, 120, 12);
+    press(&mut app, "Vg");
+    assert!(screen(&mut app, 120, 12)[2].ends_with("22 lines selected"));
+    press(&mut app, "⎋ggV ");
+    assert!(screen(&mut app, 120, 12)[2].ends_with("9 lines selected"));
+    press(&mut app, "⎋");
+    assert!(app.detail.as_ref().is_some_and(|detail| detail.logs.pick.is_none()));
 }
 
 #[test]
