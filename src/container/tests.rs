@@ -82,6 +82,17 @@ fn click(app: &mut App, x: u16, y: u16) {
     app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
 }
 
+fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+    app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+}
+
+/// Où un texte se trouve à l'écran.
+fn find(lines: &[String], text: &str) -> (u16, u16) {
+    let y = lines.iter().position(|line| line.contains(text)).unwrap();
+    let x = lines[y][..lines[y].find(text).unwrap()].chars().count();
+    (x as u16, y as u16)
+}
+
 /// Ce que chaque ligne de la liste désigne, en court.
 fn names(app: &App) -> Vec<String> {
     (0..app.rows.len())
@@ -440,6 +451,60 @@ fn logs_are_searched_and_their_lines_copied() {
     press(&mut app, "⎋ggVjy");
     assert_eq!(app.clipboard.taken(), Some("INFO request 1\nINFO request 2"));
     assert!(app.detail.as_ref().unwrap().logs.pick.is_none());
+}
+
+#[test]
+fn dragging_over_the_logs_copies_what_it_selects() {
+    use ratatui::style::Color;
+    let (down, drag, up) = (MouseEventKind::Down(MouseButton::Left), MouseEventKind::Drag(MouseButton::Left), MouseEventKind::Up(MouseButton::Left));
+    let mut app = app();
+    press(&mut app, "G⏎");
+    for n in 1..=30 {
+        app.take(Msg::Log { run: 1, text: format!("INFO request {n}") });
+    }
+    let lines = screen(&mut app, 120, 12);
+    let (x, y) = find(&lines, "request 25");
+    // Un clic sans déplacement ne sélectionne rien et ne copie rien.
+    mouse(&mut app, down, x, y);
+    assert!(app.selecting);
+    mouse(&mut app, up, x, y);
+    assert!(!app.selecting && app.clipboard.taken().is_none());
+    assert!(app.detail.as_ref().unwrap().logs.pick.is_none());
+    // Du « r » de « request 25 » à la fin du « INFO » de la ligne suivante.
+    mouse(&mut app, down, x, y);
+    mouse(&mut app, drag, x - 2, y + 1);
+    // Ce qui arrive pendant qu'on tire ne déplace pas le texte sous le pointeur.
+    app.take(Msg::Log { run: 1, text: "INFO request 31".to_string() });
+    let buf = buffer(&mut app, 120, 12);
+    let selected = |x: u16, y: u16| buf[(x, y)].bg == Color::Indexed(18);
+    assert!(selected(x, y) && !selected(x - 1, y) && selected(x - 2, y + 1) && !selected(x - 1, y + 1));
+    assert!(screen(&mut app, 120, 12)[2].ends_with("2 lines selected"));
+    assert!(app.clipboard.taken().is_none());
+    // Le bouton relâché, c'est copié, sans autre touche.
+    mouse(&mut app, up, x - 2, y + 1);
+    assert_eq!(app.clipboard.taken(), Some("request 25\nINFO"));
+    assert_eq!(app.flash(), Some(("Copied 2 lines", false)));
+    assert!(!app.selecting);
+    // Les logs suivent de nouveau leur fin ; la sélection reste montrée
+    // jusqu'à Échap, qui ne referme pas le détail.
+    assert!(screen(&mut app, 120, 12)[2].ends_with("following · 31 lines"));
+    assert!(app.detail.as_ref().unwrap().logs.pick.is_some());
+    press(&mut app, "⎋");
+    assert!(app.detail.as_ref().is_some_and(|detail| detail.logs.pick.is_none()));
+    // L'inspection se sélectionne de même.
+    press(&mut app, "I");
+    app.take(Msg::Inspect { run: 1, result: Ok("[\n    {\n        \"Id\": \"abc\",".to_string()) });
+    let lines = screen(&mut app, 120, 12);
+    let (x, y) = find(&lines, "abc");
+    mouse(&mut app, down, x, y);
+    mouse(&mut app, drag, x + 2, y);
+    mouse(&mut app, up, x + 2, y);
+    assert_eq!(app.clipboard.taken(), Some("abc"));
+    // Dans le terminal, un clic rend le clavier au shell : rien ne s'y sélectionne.
+    press(&mut app, "T");
+    screen(&mut app, 120, 12);
+    mouse(&mut app, down, x, y);
+    assert!(!app.selecting);
 }
 
 #[test]

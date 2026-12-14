@@ -1,11 +1,12 @@
 //! Un texte qu'on fait défiler : des logs qui arrivent encore, ou le résultat
 //! d'une inspection. Il suit sa fin tant qu'on ne remonte pas, se cherche avec
-//! `/`, et ses lignes se sélectionnent avec `V` pour être copiées.
+//! `/`, et se sélectionne pour être copié : des lignes entières avec `V`, ou
+//! d'un caractère à un autre en tirant la souris.
 
 use std::collections::VecDeque;
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use unicode_width::UnicodeWidthChar;
 
@@ -23,6 +24,55 @@ pub struct Find {
     pub count: usize,
 }
 
+/// Une sélection dans le texte : des lignes entières, avec `V`, ou d'un
+/// caractère à un autre, à la souris. Chaque borne donne la ligne et le rang
+/// du caractère.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    /// Là où elle a commencé, puis là où l'on est.
+    anchor: (usize, usize),
+    head: (usize, usize),
+    /// Des lignes entières (`V`).
+    whole: bool,
+    /// Le bouton de la souris est encore enfoncé.
+    held: bool,
+    /// Le texte suivait sa fin quand le bouton a été enfoncé : la première
+    /// ligne alors montrée. Il la reprend au relâchement, s'il n'est pas remonté.
+    resume: Option<usize>,
+}
+
+impl Pick {
+    /// Ses deux bouts, dans l'ordre du texte.
+    fn bounds(&self) -> ((usize, usize), (usize, usize)) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    /// Caractères pris sur une ligne : du premier, inclus, au dernier, exclu ;
+    /// `usize::MAX` quand la sélection continue à la ligne suivante.
+    fn columns(&self, line: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.bounds();
+        if line < start.0 || line > end.0 {
+            return None;
+        }
+        if self.whole {
+            return Some((0, usize::MAX));
+        }
+        // Un clic sans déplacement ne sélectionne rien.
+        if start == end {
+            return None;
+        }
+        let from = if line == start.0 { start.1 } else { 0 };
+        let to = if line == end.0 { end.1 + 1 } else { usize::MAX };
+        Some((from, to))
+    }
+
+    /// Elle se fait encore : au clavier, ou le bouton enfoncé. Le texte ne
+    /// reprend pas sa fin sous elle.
+    fn live(&self) -> bool {
+        self.whole || self.held
+    }
+}
+
 pub struct Pager {
     lines: VecDeque<Styled>,
     /// Nombre de lignes gardées : les plus anciennes s'en vont.
@@ -34,15 +84,37 @@ pub struct Pager {
     /// Défilement horizontal, en caractères, quand les lignes ne sont pas repliées.
     pub skip: usize,
     pub find: Option<Find>,
-    /// Lignes sélectionnées : celle d'où l'on est parti, celle où l'on est.
-    pub pick: Option<(usize, usize)>,
+    pub pick: Option<Pick>,
     /// Hauteur du dernier rendu, pour avancer d'une page.
     height: usize,
+    /// Le dernier rendu, pour savoir ce qu'il y a sous la souris : où il s'est
+    /// fait, et pour chaque rangée sa ligne et le rang de son premier caractère.
+    area: Rect,
+    rows: Vec<(usize, usize)>,
+    wrap: bool,
+    /// Première ligne montrée quand la dernière est en bas.
+    end_top: usize,
+    /// Rangée de l'écran où une sélection commence à faire défiler vers le bas.
+    lower_edge: u16,
 }
 
 impl Pager {
     pub fn new(cap: usize, follow: bool) -> Pager {
-        Pager { lines: VecDeque::new(), cap, top: 0, follow, skip: 0, find: None, pick: None, height: 1 }
+        Pager {
+            lines: VecDeque::new(),
+            cap,
+            top: 0,
+            follow,
+            skip: 0,
+            find: None,
+            pick: None,
+            height: 1,
+            area: Rect::default(),
+            rows: Vec::new(),
+            wrap: false,
+            end_top: 0,
+            lower_edge: 0,
+        }
     }
 
     #[cfg(test)]
@@ -68,8 +140,9 @@ impl Pager {
     fn drop_first(&mut self) {
         let Some(gone) = self.lines.pop_front() else { return };
         self.top = self.top.saturating_sub(1);
-        if let Some((from, to)) = &mut self.pick {
-            (*from, *to) = (from.saturating_sub(1), to.saturating_sub(1));
+        if let Some(pick) = &mut self.pick {
+            (pick.anchor.0, pick.head.0) = (pick.anchor.0.saturating_sub(1), pick.head.0.saturating_sub(1));
+            pick.resume = pick.resume.map(|top| top.saturating_sub(1));
         }
         if let Some(find) = &mut self.find {
             find.count = find.count.saturating_sub(find.needle.starts(&gone.text).len());
@@ -115,8 +188,10 @@ impl Pager {
 
     /// Où l'on en est, pour l'en-tête.
     pub fn position(&self) -> String {
-        match (self.pick, self.follow) {
-            (Some((from, to)), _) => match from.abs_diff(to) + 1 {
+        // Une sélection faite à la souris, une fois copiée, n'a plus rien à dire.
+        let picking = self.pick.filter(|pick| pick.live() && (pick.whole || pick.anchor != pick.head));
+        match (picking, self.follow) {
+            (Some(pick), _) => match pick.anchor.0.abs_diff(pick.head.0) + 1 {
                 1 => "1 line selected".to_string(),
                 count => format!("{} lines selected", thousands(count)),
             },
@@ -194,19 +269,26 @@ impl Pager {
         }
     }
 
-    /// Commence une sélection à la première ligne montrée.
+    /// Commence une sélection de lignes à la première montrée.
     pub fn pick_start(&mut self) {
         if !self.lines.is_empty() {
             self.follow = false;
-            self.pick = Some((self.top, self.top));
+            self.pick = Some(Pick { anchor: (self.top, 0), head: (self.top, 0), whole: true, held: false, resume: None });
         }
+    }
+
+    /// Des lignes entières sont en train d'être prises : `j` et `k` étendent
+    /// la sélection au lieu de faire défiler.
+    pub fn picks_lines(&self) -> bool {
+        self.pick.is_some_and(|pick| pick.whole)
     }
 
     /// Étend ou réduit la sélection ; la ligne où l'on est reste en vue.
     pub fn pick_move(&mut self, delta: isize) {
-        let Some((_, to)) = &mut self.pick else { return };
-        *to = to.saturating_add_signed(delta).min(self.lines.len().saturating_sub(1));
-        let to = *to;
+        let last = self.lines.len().saturating_sub(1);
+        let Some(pick) = &mut self.pick else { return };
+        pick.head.0 = pick.head.0.saturating_add_signed(delta).min(last);
+        let to = pick.head.0;
         if to < self.top {
             self.top = to;
         } else if to >= self.top + self.height {
@@ -214,11 +296,98 @@ impl Pager {
         }
     }
 
-    /// Le texte des lignes sélectionnées.
+    /// Ligne et rang du caractère sous un point, d'après le dernier rendu.
+    /// Hors du texte, le point est ramené à son bord le plus proche.
+    fn locate(&self, pos: Position) -> Option<(usize, usize)> {
+        let last = self.lines.len().checked_sub(1)?;
+        let area = self.area;
+        if area.is_empty() {
+            return None;
+        }
+        let y = pos.y.clamp(area.y, area.bottom() - 1);
+        // Sous la dernière rangée dessinée, le point vaut pour celle-ci.
+        let &(line, first) = self.rows.get((y - area.y) as usize).or(self.rows.last())?;
+        let line = line.min(last);
+        let (room, reach) = (area.width as usize, (pos.x.clamp(area.x, area.right() - 1) - area.x) as usize);
+        let (mut col, mut used) = (first, 0);
+        for c in self.lines[line].text.chars().skip(first) {
+            let width = c.width().unwrap_or(0);
+            // Repliée, la rangée s'arrête où la suivante commence.
+            if self.wrap && used > 0 && used + width > room {
+                return Some((line, col - 1));
+            }
+            if used + width > reach {
+                break;
+            }
+            (col, used) = (col + 1, used + width);
+        }
+        Some((line, col))
+    }
+
+    /// Bouton enfoncé sur le texte : une sélection y commence, la précédente
+    /// s'efface. Le texte cesse de suivre sa fin, pour ne pas filer sous le
+    /// pointeur. Faux s'il n'y a rien à sélectionner.
+    pub fn pick_at(&mut self, pos: Position) -> bool {
+        let Some(point) = self.locate(pos) else { return false };
+        let resume = self.follow.then_some(self.top);
+        self.follow = false;
+        self.pick = Some(Pick { anchor: point, head: point, whole: false, held: true, resume });
+        true
+    }
+
+    /// Le pointeur se déplace, bouton enfoncé : la sélection le suit. Passé le
+    /// haut ou le bas du texte, il défile d'une ligne.
+    pub fn pick_drag(&mut self, pos: Position) {
+        if !self.pick.is_some_and(|pick| pick.held) {
+            return;
+        }
+        let Some((mut line, col)) = self.locate(pos) else { return };
+        let last = self.lines.len().saturating_sub(1);
+        // Après un défilement, la ligne visée est celle qui vient sous le pointeur.
+        if pos.y < self.area.y {
+            self.top = self.top.saturating_sub(1);
+            line = self.top;
+        } else if pos.y >= self.lower_edge {
+            // Pas plus bas que la fin : il n'y a rien à montrer dessous.
+            self.top = (self.top + 1).min(self.end_top.max(self.top));
+            // La dernière ligne dessinée, décalée d'autant que le texte depuis ce rendu.
+            let (first, shown) = (self.rows.first().map_or(self.top, |row| row.0), self.rows.last().map_or(self.top, |row| row.0));
+            line = (shown + self.top.saturating_sub(first)).min(last);
+        }
+        if let Some(pick) = &mut self.pick {
+            pick.head = (line, col);
+        }
+    }
+
+    /// Bouton relâché : rend le texte pris, à copier. La sélection reste
+    /// montrée ; après un simple clic, il n'en reste aucune. Le texte reprend
+    /// sa fin s'il la suivait.
+    pub fn pick_release(&mut self) -> Option<String> {
+        let pick = self.pick.as_mut().filter(|pick| pick.held)?;
+        pick.held = false;
+        if pick.resume.take().is_some_and(|top| self.top >= top) {
+            self.follow = true;
+        }
+        let text = self.picked();
+        if text.is_none() {
+            self.pick = None;
+        }
+        text
+    }
+
+    /// Le texte sélectionné, ligne par ligne.
     pub fn picked(&self) -> Option<String> {
-        let (from, to) = self.pick?;
-        let (from, to) = (from.min(to), from.max(to));
-        Some(self.lines.range(from..=to.min(self.lines.len().saturating_sub(1))).map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"))
+        let pick = self.pick?;
+        let (start, end) = pick.bounds();
+        let last = end.0.min(self.lines.len().checked_sub(1)?);
+        let lines: Vec<String> = (start.0..=last)
+            .filter_map(|line| {
+                let (from, to) = pick.columns(line)?;
+                Some(self.lines[line].text.chars().skip(from).take(to.saturating_sub(from)).collect())
+            })
+            .collect();
+        // Tirer la souris dans le vide ne prend rien.
+        (pick.whole || lines.iter().any(|line| !line.is_empty())).then(|| lines.join("\n"))
     }
 
     /// Première ligne à montrer pour que la dernière soit en bas, et le nombre
@@ -235,14 +404,19 @@ impl Pager {
     }
 
     pub fn draw(&mut self, buf: &mut Buffer, area: Rect, wrap: bool) {
+        self.rows.clear();
+        (self.area, self.wrap) = (area, wrap);
         if area.is_empty() {
             return;
         }
         let (height, room) = (area.height as usize, area.width as usize);
         self.height = height;
         let (end_top, end_cut) = self.end_top(height, room, wrap);
-        // Revenu à la fin, le texte la suit de nouveau.
-        if self.pick.is_none() && self.top >= end_top {
+        self.end_top = end_top;
+        // Le pointeur ne va pas plus bas que l'écran : sa dernière rangée fait défiler.
+        self.lower_edge = if area.bottom() >= buf.area.bottom() { area.bottom() - 1 } else { area.bottom() };
+        // Revenu à la fin, le texte la suit de nouveau, sauf sous une sélection qui se fait.
+        if !self.pick.is_some_and(|pick| pick.live()) && self.top >= end_top {
             self.follow = true;
         }
         let (top, mut cut) = if self.follow { (end_top, end_cut) } else { (self.top.min(self.lines.len().saturating_sub(1)), 0) };
@@ -252,8 +426,11 @@ impl Pager {
             if y >= area.bottom() {
                 break;
             }
-            y = self.draw_line(buf, area, y, index, cut, wrap);
-            cut = 0;
+            let next = self.draw_line(buf, area, y, index, cut, wrap);
+            let starts = row_starts(&self.lines[index].text, room, wrap, self.skip);
+            let shown = (y..next.min(area.bottom())).len();
+            self.rows.extend(starts.into_iter().skip(cut).chain(std::iter::repeat(0)).take(shown).map(|first| (index, first)));
+            (y, cut) = (next, 0);
         }
     }
 
@@ -263,8 +440,10 @@ impl Pager {
         let line = &self.lines[index];
         let room = area.width as usize;
         let rows = rows_of(&line.text, room, wrap).saturating_sub(cut).min((area.bottom() - y) as usize) as u16;
-        let picked = self.pick.is_some_and(|(from, to)| (from.min(to)..=from.max(to)).contains(&index));
-        if picked {
+        let picked = self.pick.and_then(|pick| pick.columns(index));
+        // Des lignes entières prennent toute la largeur.
+        let whole = picked.is_some() && self.picks_lines();
+        if whole {
             buf.set_style(Rect::new(area.x, y, area.width, rows), Style::new().bg(SELECT_BG));
         }
         let marks: Vec<(usize, bool)> = match &self.find {
@@ -290,7 +469,7 @@ impl Pager {
                 if line_y >= area.bottom() {
                     break;
                 }
-                if picked && style.bg.is_none() {
+                if picked.is_some_and(|(from, to)| (from..to).contains(&i)) && style.bg.is_none() {
                     style = style.bg(SELECT_BG);
                 }
                 if let Some(&(_, current)) = marks.iter().find(|(start, _)| (*start..start + length).contains(&i)) {
@@ -299,6 +478,11 @@ impl Pager {
                 buf.set_stringn(area.x + col as u16, line_y, c.encode_utf8(&mut [0; 4]), room - col, style);
             }
             col += width;
+        }
+        // Une ligne prise jusqu'au bout déborde d'une cellule : son saut de ligne.
+        let line_y = y + row.saturating_sub(cut) as u16;
+        if !whole && picked.is_some_and(|(_, to)| to == usize::MAX) && row >= cut && col < room && line_y < area.bottom() {
+            buf.set_style(Rect::new(area.x + col as u16, line_y, 1, 1), Style::new().bg(SELECT_BG));
         }
         y + rows.max(1)
     }
@@ -318,6 +502,23 @@ fn rows_of(text: &str, room: usize, wrap: bool) -> usize {
         used += width;
     }
     rows
+}
+
+/// Rang du premier caractère de chaque rangée qu'une ligne occupe.
+fn row_starts(text: &str, room: usize, wrap: bool, skip: usize) -> Vec<usize> {
+    if !wrap || room == 0 {
+        return vec![skip];
+    }
+    let (mut starts, mut used) = (vec![0], 0);
+    for (i, c) in text.chars().enumerate() {
+        let width = c.width().unwrap_or(0);
+        if used + width > room && used > 0 {
+            starts.push(i);
+            used = 0;
+        }
+        used += width;
+    }
+    starts
 }
 
 #[cfg(test)]
@@ -402,5 +603,113 @@ mod tests {
         pager.pick_move(-1);
         assert_eq!(pager.picked().as_deref(), Some("one\ntwo"));
         assert_eq!(pager.position(), "2 lines selected");
+    }
+
+    #[test]
+    fn a_drag_takes_the_text_from_one_character_to_another() {
+        let mut pager = pager(&["alpha one", "beta two", "gamma three"], 100);
+        shown(&mut pager, 20, 3, false);
+        // Du « o » de « one » au « a » de « beta », sur la ligne suivante.
+        assert!(pager.pick_at(Position::new(6, 0)));
+        assert_eq!(pager.picked(), None);
+        pager.pick_drag(Position::new(3, 1));
+        assert_eq!(pager.picked().as_deref(), Some("one\nbeta"));
+        assert_eq!(pager.position(), "2 lines selected");
+        // Revenu avant son point de départ, le pointeur prend dans l'autre sens.
+        pager.pick_drag(Position::new(2, 0));
+        assert_eq!(pager.picked().as_deref(), Some("pha o"));
+        // Passé la fin d'une ligne, il n'y a que la ligne à prendre.
+        pager.pick_drag(Position::new(19, 1));
+        assert_eq!(pager.picked().as_deref(), Some("one\nbeta two"));
+        // Le bouton relâché rend le texte ; la sélection reste montrée.
+        assert_eq!(pager.pick_release().as_deref(), Some("one\nbeta two"));
+        let area = Rect::new(0, 0, 20, 3);
+        let mut buf = Buffer::empty(area);
+        pager.draw(&mut buf, area, false);
+        let taken = |x: u16, y: u16| buf[(x, y)].bg == SELECT_BG;
+        assert!(!taken(5, 0) && taken(6, 0) && taken(8, 0) && taken(0, 1) && taken(7, 1) && !taken(8, 1) && !taken(0, 2));
+        // La première ligne continue sur la suivante : son saut de ligne est pris.
+        assert!(taken(9, 0) && !taken(10, 0));
+        assert_eq!(pager.position(), "3 lines");
+        // Un clic sans déplacement ne prend rien, et efface ce qui l'était.
+        assert!(pager.pick_at(Position::new(2, 2)));
+        assert_eq!(pager.pick_release(), None);
+        assert!(pager.pick.is_none());
+        // Sans texte, il n'y a rien à sélectionner.
+        assert!(!Pager::new(10, true).pick_at(Position::new(0, 0)));
+    }
+
+    #[test]
+    fn a_drag_follows_what_is_shown() {
+        // Lignes repliées : chaque rangée reprend où la précédente s'arrête.
+        let mut pager = pager(&["abcdefgh", "ij"], 100);
+        shown(&mut pager, 4, 3, true);
+        pager.pick_at(Position::new(1, 1));
+        pager.pick_drag(Position::new(0, 2));
+        assert_eq!(pager.pick_release().as_deref(), Some("fgh\ni"));
+        // Défilées de côté, les colonnes sont décalées d'autant.
+        pager.sideways(2);
+        shown(&mut pager, 4, 2, false);
+        pager.pick_at(Position::new(0, 0));
+        pager.pick_drag(Position::new(2, 0));
+        assert_eq!(pager.pick_release().as_deref(), Some("cde"));
+        // Un caractère large tient sur deux cellules : l'une ou l'autre le désigne.
+        let mut pager = self::pager(&["日本語 ok"], 100);
+        shown(&mut pager, 12, 1, false);
+        pager.pick_at(Position::new(3, 0));
+        pager.pick_drag(Position::new(7, 0));
+        assert_eq!(pager.pick_release().as_deref(), Some("本語 o"));
+    }
+
+    #[test]
+    fn a_drag_past_the_edge_scrolls() {
+        let lines: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+        let mut pager = pager(&lines.iter().map(String::as_str).collect::<Vec<_>>(), 100);
+        pager.go_top();
+        shown(&mut pager, 10, 3, false);
+        // Le texte touche le bas de l'écran : sa dernière rangée fait défiler.
+        pager.pick_at(Position::new(5, 0));
+        for _ in 0..3 {
+            pager.pick_drag(Position::new(5, 2));
+        }
+        assert_eq!(pager.top, 3);
+        // De la fin de « line 1 » au même rang dans « line 6 », venue sous le pointeur.
+        let text = pager.picked().unwrap();
+        assert!(text.starts_with("1\nline 2\n") && text.ends_with("\nline 5\nline 6"), "{text}");
+        // Passé le haut, il remonte.
+        shown(&mut pager, 10, 3, false);
+        pager.pick_drag(Position::new(0, 0));
+        assert_eq!(pager.top, 3);
+        let area = Rect::new(0, 2, 10, 3);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 8));
+        pager.draw(&mut buf, area, false);
+        pager.pick_drag(Position::new(0, 1));
+        assert_eq!(pager.top, 2);
+        // Le texte ne touche plus le bas de l'écran : il faut en sortir pour qu'il défile.
+        pager.pick_drag(Position::new(0, 4));
+        assert_eq!(pager.top, 2);
+        pager.pick_drag(Position::new(0, 5));
+        assert_eq!(pager.top, 3);
+        // Arrivé à la fin, il ne défile pas dans le vide.
+        for _ in 0..20 {
+            pager.draw(&mut buf, area, false);
+            pager.pick_drag(Position::new(0, 5));
+        }
+        assert_eq!(pager.top, 7);
+    }
+
+    #[test]
+    fn the_text_waits_under_a_selection_then_follows_again() {
+        let mut pager = pager(&["one", "two", "three"], 100);
+        assert_eq!(shown(&mut pager, 10, 2, false), ["two", "three"]);
+        pager.pick_at(Position::new(0, 0));
+        pager.pick_drag(Position::new(2, 1));
+        // Ce qui arrive pendant qu'on tire ne déplace rien sous le pointeur.
+        pager.push(Styled::plain("four", Style::new()));
+        assert_eq!(shown(&mut pager, 10, 2, false), ["two", "three"]);
+        assert_eq!(pager.pick_release().as_deref(), Some("two\nthr"));
+        // Le bouton relâché, le texte reprend sa fin.
+        assert_eq!(shown(&mut pager, 10, 2, false), ["three", "four"]);
+        assert!(pager.follow);
     }
 }

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 
 use crate::container::model::{self, Container, Row, Stat, State, Target, View};
@@ -126,6 +126,11 @@ pub enum Action {
     ClickRow(usize),
     ClickFold(String),
     ClickButton(Button, Target),
+    /// Bouton enfoncé sur le texte du détail : une sélection y commence.
+    SelectStart(Position),
+    SelectDrag(Position),
+    /// Bouton relâché : ce qui est sélectionné est copié.
+    SelectEnd,
     ScrollList(isize),
     ScrollDetail(isize),
 }
@@ -209,6 +214,8 @@ pub struct App {
     pub terms: HashMap<String, Session>,
     /// Le clavier est au shell du terminal intégré.
     pub typing: bool,
+    /// Une sélection à la souris est en cours dans le texte du détail.
+    pub selecting: bool,
     /// `Ctrl+\` vient d'être tapé dans le terminal : `Ctrl+N` rend le clavier.
     leader: bool,
     /// Containers sur lesquels une action tourne, et ce qu'elle fait.
@@ -264,6 +271,7 @@ impl App {
             detail: None,
             terms: HashMap::new(),
             typing: false,
+            selecting: false,
             leader: false,
             pending: HashMap::new(),
             prompt: None,
@@ -690,6 +698,19 @@ impl App {
         }
     }
 
+    /// Bouton relâché : le texte sélectionné part dans le presse-papier. Après
+    /// un simple clic, il ne reste aucune sélection.
+    fn select_end(&mut self) {
+        self.selecting = false;
+        let Some(detail) = &mut self.detail else { return };
+        // Les deux textes du détail : on a pu changer d'onglet en tirant.
+        let taken = [Some(&mut detail.logs), detail.inspect.as_mut()].into_iter().flatten().find_map(Pager::pick_release);
+        if let Some(text) = taken {
+            let said = self.clipboard.copy_and_tell(&text);
+            self.flash.set(said);
+        }
+    }
+
     /// Le shell du container dont le détail est ouvert, s'il y en a un.
     pub fn session(&mut self) -> Option<&mut Session> {
         let Target::Container(name) = &self.detail.as_ref()?.target else { return None };
@@ -959,6 +980,8 @@ impl App {
         match action {
             Action::Quit => self.should_quit = true,
             Action::ToggleHelp => (self.help, self.help_top) = (!self.help, 0),
+            // Le bouton se relâche quoi qu'il y ait à l'écran.
+            Action::SelectEnd => self.select_end(),
             // Le panneau des raccourcis défile s'il est plus long que l'écran ;
             // tout autre geste le referme.
             Action::Move(delta) | Action::ScrollList(delta) | Action::ScrollDetail(delta) if self.help => self.help_top = self.help_top.saturating_add_signed(delta),
@@ -979,9 +1002,9 @@ impl App {
                 Some(Tab::Terminal) => self.scroll_terminal(delta),
                 Some(_) => {
                     if let Some(pager) = self.pager() {
-                        match pager.pick {
-                            Some(_) => pager.pick_move(delta),
-                            None => pager.scroll(delta),
+                        match pager.picks_lines() {
+                            true => pager.pick_move(delta),
+                            false => pager.scroll(delta),
                         }
                     }
                 }
@@ -1181,6 +1204,12 @@ impl App {
                 match button {
                     Button::Do(verb) => self.run(verb),
                     Button::Open(tab) => self.apply(Action::OpenTab(tab)),
+                }
+            }
+            Action::SelectStart(pos) => self.selecting = self.pager().is_some_and(|pager| pager.pick_at(pos)),
+            Action::SelectDrag(pos) => {
+                if let Some(pager) = self.pager() {
+                    pager.pick_drag(pos);
                 }
             }
             Action::ScrollList(delta) => {

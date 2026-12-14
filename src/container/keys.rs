@@ -151,12 +151,18 @@ pub fn on_mouse(app: &App, mouse: MouseEvent) -> Option<Action> {
             }
             // Un clic dans le terminal lui rend le clavier ; un clic ailleurs le reprend.
             let terminal = app.detail.as_ref().is_some_and(|detail| detail.tab == Tab::Terminal);
+            // Sur le texte des logs ou de l'inspection, le bouton commence une sélection.
+            if app.detail.is_some() && !terminal && hit.body.contains(pos) {
+                return Some(Action::SelectStart(pos));
+            }
             match (terminal && hit.body.contains(pos), app.typing) {
                 (true, false) => Some(Action::Type),
                 (false, true) => Some(Action::Untype),
                 _ => None,
             }
         }
+        MouseEventKind::Drag(MouseButton::Left) if app.selecting => Some(Action::SelectDrag(pos)),
+        MouseEventKind::Up(MouseButton::Left) if app.selecting => Some(Action::SelectEnd),
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let delta = if mouse.kind == MouseEventKind::ScrollUp { -WHEEL } else { WHEEL };
             if hit.body.contains(pos) {

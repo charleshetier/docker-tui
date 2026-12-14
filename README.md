@@ -116,7 +116,7 @@ While docker works, the container wears a spinner and says what is happening to 
                                  │INFO  heartbeat 1 at 21:11:44
 ```
 
-- `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines, from the first one shown, and `y` copies them.
+- `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines, from the first one shown, and `y` copies them; the mouse selects too, and copies by itself (see below).
 - `T`, a **terminal**: a shell inside the container, `bash` if it has one and `sh` otherwise.
 - `I`, what `docker inspect` says of it.
 
@@ -137,6 +137,8 @@ A shell stays open until you close it or quit the tool: leave a container, come 
 A click selects, `Enter` opens. Clicking a container, or the header of a project, moves the cursor there and opens nothing: the detail is one `Enter` away, as it is from the keyboard. Only a detail that is already open follows the click, on the tab it shows.
 
 A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it.
+
+Drag the mouse over the logs to select text, from one character to another, across as many lines as you need: it is copied to the clipboard when the button is released, with no key to press. Drag past the top or the bottom and the logs scroll under the pointer. They stop following their end while the button is down, so nothing moves under it, and follow it again once it is released. What was copied stays highlighted until `Esc` or the next click; `y` copies it once more. The text of `docker inspect` is selected the same way.
 
 ## Options
 
