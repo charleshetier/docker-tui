@@ -2,6 +2,8 @@
 //! toutes faites, note les commandes qu'elle lancerait, et se dessine dans un
 //! écran de test.
 
+use std::time::{Duration, Instant};
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -10,6 +12,7 @@ use crate::container::app::{App, Msg, Tab};
 use crate::container::model::{Container, Row, State, Target};
 use crate::container::ui;
 use crate::kit::docker::Docker;
+use crate::kit::stats::Stat;
 use crate::kit::term::Screen;
 
 fn container(name: &str, project: Option<&str>, state: State) -> Container {
@@ -47,6 +50,26 @@ fn app() -> App {
     let mut app = App::new(Docker::new("docker"), true);
     app.dry = true;
     app.take(Msg::Snapshot(Ok(fleet())));
+    app
+}
+
+/// Ce que `docker stats` dit d'un container : son processeur en pour cent, sa
+/// mémoire en Mio, et les octets qu'il a reçus du réseau depuis son démarrage.
+fn stat(cpu: f64, mem: f64, received: f64) -> Stat {
+    const MIB: f64 = 1024.0 * 1024.0;
+    Stat { cpu, mem: mem * MIB, limit: Some(1024.0 * MIB), net: Some((received, 0.0)), disk: Some((0.0, 0.0)), pids: Some(2.0) }
+}
+
+/// Trois lectures de la consommation, à deux secondes l'une de l'autre : le
+/// processeur de shop-api-1 monte, sa mémoire aussi, et il reçoit 2 ko/s.
+fn measured() -> App {
+    let mut app = app();
+    let start = Instant::now();
+    for (step, (cpu, mem)) in [(1.0, 10.0), (2.0, 15.0), (3.0, 20.0)].into_iter().enumerate() {
+        let stats = [("shop-api-1", stat(cpu, mem, 4096.0 * step as f64)), ("shop-web-1", stat(0.5, 40.0, 0.0))];
+        let stats = stats.into_iter().map(|(name, stat)| (name.to_string(), stat)).collect();
+        app.take(Msg::Stats { at: start + Duration::from_secs(2 * step as u64), stats });
+    }
     app
 }
 
@@ -620,4 +643,146 @@ fn container_buttons_light_up_under_the_cursor_and_project_buttons_always() {
     press(&mut app, "jjjj");
     assert_eq!(cursor(&app), "shop-api-1");
     assert_eq!(firsts(&mut app), [green, dim, dim, red, red, dim, dim, dim, dim]);
+}
+
+#[test]
+fn s_opens_the_stats_of_a_container_and_of_a_project() {
+    let mut app = app();
+    press(&mut app, "jjjj⏎");
+    app.ran.clear();
+    press(&mut app, "S");
+    assert_eq!((cursor(&app), app.detail.as_ref().unwrap().tab), ("shop-api-1".to_string(), Tab::Stats));
+    // Rien n'est demandé à docker pour cela : la consommation est lue depuis
+    // le lancement de l'outil.
+    assert!(app.ran.is_empty());
+    // Il n'y a pas de texte où chercher.
+    press(&mut app, "/");
+    assert!(app.prompt.is_none());
+    // L'onglet reste le même sur le container voisin, et sur l'en-tête du projet.
+    press(&mut app, "⇥");
+    assert_eq!((cursor(&app), app.detail.as_ref().unwrap().tab), ("shop-web-1".to_string(), Tab::Stats));
+    press(&mut app, "⇤⇤");
+    assert_eq!((cursor(&app), app.detail.as_ref().unwrap().tab), ("shop".to_string(), Tab::Stats));
+    let tabs = &screen(&mut app, 120, 14)[2];
+    assert!(tabs.contains(" Logs   Stats ") && !tabs.contains("Terminal"), "{tabs}");
+    // Un clic sur l'onglet y mène aussi.
+    press(&mut app, "L");
+    let lines = screen(&mut app, 120, 14);
+    let (x, y) = find(&lines, " Stats ");
+    click(&mut app, x + 2, y);
+    assert_eq!(app.detail.as_ref().unwrap().tab, Tab::Stats);
+}
+
+#[test]
+fn the_stats_draw_a_curve_for_each_measure() {
+    use ratatui::style::Color;
+    let mut app = measured();
+    // Dans la liste, la dernière lecture.
+    let lines = screen(&mut app, 120, 30);
+    let (_, y) = find(&lines, "api-1");
+    assert!(lines[y as usize].contains("3.0%    20 MB"), "{}", lines[y as usize]);
+
+    press(&mut app, "jjjj⏎S");
+    let lines = screen(&mut app, 120, 30);
+    assert!(lines[2].contains(" Stats ") && lines[2].ends_with("last 5 min · - + zoom"), "{}", lines[2]);
+    let said = |name: &str| lines.iter().find(|line| line.contains(name)).unwrap_or_else(|| panic!("no {name} in\n{}", lines.join("\n"))).clone();
+    // Chaque volet dit ce qu'il vaut à présent, puis son plus haut et sa
+    // moyenne sur ce qui est montré.
+    let cpu = said("CPU");
+    assert!(cpu.contains("CPU  3.0%") && cpu.ends_with("max 3.0% · avg 2.0%"), "{cpu}");
+    let memory = said("MEMORY");
+    assert!(memory.contains("MEMORY  20 MB  of 1.0 GB · 2.0%") && memory.ends_with("max 20 MB · avg 15 MB"), "{memory}");
+    // Les débits se tirent de deux lectures : 4096 octets en deux secondes.
+    let network = said("NETWORK");
+    assert!(network.contains("NETWORK  ↓ 2 kB/s  ↑ 0 B/s") && network.ends_with("max ↓ 2 kB/s ↑ 0 B/s · total ↓ 8 kB ↑ 0 B"), "{network}");
+    assert!(said("DISK").contains("DISK  read 0 B/s  write 0 B/s"));
+    assert!(said("PIDS").contains("PIDS  2"));
+    let axis = said("5 min ago");
+    assert!(axis.ends_with("now"), "{axis}");
+    // L'échelle va de zéro à la première valeur ronde au-dessus du plus haut ;
+    // la courbe, pleine, finit au bord droit, à la dernière lecture.
+    let (_, y) = find(&lines, "CPU");
+    assert!(lines[y as usize + 1].contains("│       3% "), "{}", lines[y as usize + 1]);
+    let buf = buffer(&mut app, 120, 30);
+    let last = &buf[(118, y + 1)];
+    assert!(('\u{2801}'..='\u{28ff}').contains(&last.symbol().chars().next().unwrap()), "{:?}", last.symbol());
+    assert_eq!(last.fg, Color::LightGreen);
+    // Six secondes de mesures sur cinq minutes : le reste de la largeur est vide.
+    assert_eq!(buf[(60, y + 1)].symbol(), " ");
+}
+
+#[test]
+fn the_span_of_the_stats_is_changed_with_minus_and_plus() {
+    let mut app = measured();
+    press(&mut app, "jjjj⏎S");
+    let said = |app: &mut App| screen(app, 120, 30)[2].clone();
+    press(&mut app, "-");
+    assert!(said(&mut app).contains("last 15 min"));
+    press(&mut app, "--");
+    assert!(said(&mut app).contains("last 1 h"));
+    press(&mut app, "+++++");
+    assert!(said(&mut app).contains("last 1 min"));
+    // La molette, sur les courbes, fait de même : vers le bas, plus de passé.
+    let body = app.hit.body;
+    mouse(&mut app, MouseEventKind::ScrollDown, body.x + 5, body.y + 5);
+    assert!(said(&mut app).contains("last 5 min"));
+    // Ailleurs que sur les courbes, ces touches ne changent rien.
+    press(&mut app, "L-");
+    assert_eq!(app.span, 1);
+}
+
+#[test]
+fn a_container_that_is_not_measured_says_so() {
+    let mut app = measured();
+    // Arrêté : rien à mesurer.
+    press(&mut app, "j⏎S");
+    assert!(screen(&mut app, 120, 14).iter().any(|line| line.contains("blog-db-1 is not running: nothing measured in the last 5 min.")));
+    // En marche, mais pas encore lu.
+    press(&mut app, "⎋G⏎");
+    assert_eq!((cursor(&app), app.detail.as_ref().unwrap().tab), ("redis".to_string(), Tab::Logs));
+    press(&mut app, "S");
+    assert!(screen(&mut app, 120, 14).iter().any(|line| line.contains("Waiting for the first measures…")));
+}
+
+#[test]
+fn a_project_has_a_curve_for_each_of_its_containers() {
+    use ratatui::style::Color;
+    let mut app = measured();
+    press(&mut app, "jjj⏎S");
+    assert_eq!(cursor(&app), "shop");
+    let lines = screen(&mut app, 120, 30);
+    // Les volets disent le total du projet.
+    let cpu = lines.iter().find(|line| line.contains("CPU")).unwrap();
+    assert!(cpu.contains("CPU  3.5%") && cpu.ends_with("max 3.5% · avg 2.5%"), "{cpu}");
+    let memory = lines.iter().find(|line| line.contains("MEMORY")).unwrap();
+    assert!(memory.contains("MEMORY  60 MB") && !memory.contains(" of "), "{memory}");
+    // La légende nomme chaque container, dans la teinte de ses courbes, avec
+    // ce qu'il consomme ; celui qui ne tourne pas reste en retrait.
+    let legend = lines.last().unwrap();
+    assert!(legend.contains("● api-1 3.0% · 20 MB   ● web-1 0.5% · 40 MB   ○ worker-1"), "{legend}");
+    let buf = buffer(&mut app, 120, 30);
+    let (x, y) = find(&lines, "● api-1 3.0%");
+    assert_eq!(buf[(x, y)].fg, Color::Cyan);
+    let (x, y) = find(&lines, "● web-1 0.5%");
+    assert_eq!(buf[(x, y)].fg, Color::Yellow);
+    // La mémoire de web-1 est la plus haute : sa courbe, en haut du volet, est de sa teinte.
+    let (_, y) = find(&lines, "MEMORY");
+    assert_eq!(buf[(118, y + 1)].fg, Color::Yellow);
+}
+
+#[test]
+fn the_stats_give_up_what_does_not_fit() {
+    let mut app = measured();
+    press(&mut app, "jjjj⏎S");
+    let names = |app: &mut App, height: u16| -> Vec<&'static str> {
+        let lines = screen(app, 120, height);
+        ["CPU", "MEMORY", "NETWORK", "DISK", "PIDS", "ago"].into_iter().filter(|name| lines.iter().any(|line| line.contains(name))).collect()
+    };
+    assert_eq!(names(&mut app, 30), ["CPU", "MEMORY", "NETWORK", "DISK", "PIDS", "ago"]);
+    // Le disque et le réseau s'en vont d'abord, puis la ligne des processus,
+    // et la mémoire en dernier.
+    assert_eq!(names(&mut app, 16), ["CPU", "MEMORY", "NETWORK", "PIDS", "ago"]);
+    assert_eq!(names(&mut app, 11), ["CPU", "MEMORY", "PIDS", "ago"]);
+    assert_eq!(names(&mut app, 10), ["CPU", "MEMORY", "ago"]);
+    assert_eq!(names(&mut app, 8), ["CPU", "ago"]);
 }

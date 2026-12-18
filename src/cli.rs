@@ -33,8 +33,9 @@ Keys: ↑↓ j k move · Enter open the detail on its logs · q or Esc go back
       c collapse or expand a compose project · C expand all
       v view, then g group by project · a stopped containers · t timestamps
       Tab Shift+Tab next / previous compose project
-      L logs · T terminal · I inspect; there, Tab Shift+Tab next / previous
-        container without leaving the detail
+      L logs · T terminal · I inspect · S stats; there, Tab Shift+Tab next /
+        previous container without leaving the detail
+      in the stats, - shows more of the past and + less
       in the terminal, the keys go to the shell: Ctrl+\\ then Ctrl+N gives
         them back, i a or Enter hands them over again
       / search, then n N next / previous match, Esc to clear

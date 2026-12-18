@@ -2,7 +2,7 @@
 
 Docker tools for the terminal, built on one shared core: what Docker Desktop shows in windows, shown where you already work, and driven from the keyboard the way an editor is. Each tool is a command of its own:
 
-- `dockercontainer`: the containers, grouped by compose project. Start, stop, restart, pause and remove them, read their logs, open a shell inside, inspect them.
+- `dockercontainer`: the containers, grouped by compose project. Start, stop, restart, pause and remove them, read their logs, open a shell inside, inspect them, watch what they consume.
 
 More tools will come on the same core: `dockerimage`, `dockervolume`, `dockernetwork`.
 
@@ -97,12 +97,12 @@ While docker works, the container wears a spinner and says what is happening to 
 
 ### The detail
 
-`Enter` on a container opens its detail beside the list. It has three tabs, and the initial of each is its key:
+`Enter` on a container opens its detail beside the list. It has four tabs, and the initial of each is its key:
 
 ```text
  ◆ containers        5/8 running │ ● shop-web-1  nginx:1.27-alpine · Up 2 hours (healthy) · 8080:8  ■  ↻  ‖  ✕
 ─────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────
-   NAME                          │  Logs   Terminal   Inspect                             following · 121 lines
+   NAME                          │  Logs   Terminal   Inspect   Stats                     following · 121 lines
  ▾ ▣ blog  0/2                   │INFO  GET /products/111 200 7ms
  │  ○ mariadb-1                  │INFO  GET /products/112 200 1ms
  ╵  ○ wordpress-1                │INFO  GET /products/113 200 2ms
@@ -119,12 +119,57 @@ While docker works, the container wears a spinner and says what is happening to 
 - `L`, the **logs**, which is where the detail opens. They follow their end as `docker logs -f` does, colours included. Scroll up and they stay where you read; `G` follows them again. `/` searches them, `z` wraps the long lines instead of cutting them, `h` `l` scroll sideways. `V` selects lines and `y` copies them; the mouse selects too, and copies by itself (see below for both).
 - `T`, a **terminal**: a shell inside the container, `bash` if it has one and `sh` otherwise.
 - `I`, what `docker inspect` says of it.
+- `S`, the **stats**: what it consumes, as curves (see below).
 
 `V` takes the first line shown, as it does in an editor with the cursor there. `j` and `k` extend the selection, `g` and `G` take it to the first line and to the last, the page keys a page further. `o` goes to its other end, and the same keys then move that end: `V` `j` `o` `j` starts at the second line shown instead of the first, which is the way to choose where it starts when the logs are at their end and no line can be scrolled to the top. All the logs are `g` `V` `G`. `y` copies the selection, `Esc` or `V` drops it.
 
 With the detail open, `Tab` and `Shift+Tab` go to the next and previous container instead, without leaving the detail, on the same tab. The keys of the containers — `s`, `r`, `p`, `d`, `y` — work there as in the list, and the buttons are in the header. `Esc` or `q` closes the detail.
 
-The detail of a compose project — `Enter` on its header — is the logs of all its containers together, each line behind the name of its container, in a colour of its own.
+The detail of a compose project — `Enter` on its header — is the logs of all its containers together, each line behind the name of its container, in a colour of its own. It has their stats too, on `S`.
+
+### The stats
+
+`S` shows what the container consumes, one panel for each measure, all above the same axis of time:
+
+```text
+ ◆ containers        5/8 running │ ● shop-web-1  nginx:1.27-alpine · Up 2 hours (healthy) · 8080:8  ■  ↻  ‖  ✕
+─────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────
+   NAME                          │  Logs   Terminal   Inspect   Stats                     last 5 min · - + zoom
+ ▾ ▣ blog  0/2                   │ CPU  1.9%                                               max 14.0% · avg 3.2%
+ │  ○ mariadb-1                  │      15%                                  ⢠⣦⡀                    ⣤
+ ╵  ○ wordpress-1                │                                          ⢠⣿⣿⣷⡀                  ⣼⣿
+ ▾ ▣ shop  3/4                   │                                         ⢰⣿⣿⣿⣿⣿⣾               ⢰⣾⣿⣿⡄
+ │  ● api-1                      │                                         ⢸⣿⣿⣿⣿⣿⣿⡀              ⢸⣿⣿⣿⡇
+ │  ● db-1                       │        0      ⣶⣶⣶⣾⣿⣶⣶⣶⣶⣶⣶⣶⣿⣷⣶⣶⣶⣶⣶⣶⣾⣷⣶⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿⣷⣶⣶⣶⣿⣷⣶⣶⣶⣶⣶⣶⣾⣿⣶⣾⣿⣿⣿⣷⣾⣿⣷⣶⣶⣶⣶⣶⣶
+▌│  ● web-1                      │ MEMORY  31 MB  of 512 MB · 6.1%                        max 37 MB · avg 31 MB
+ ╵  ○ worker-1                   │    40 MB                                ⢠⣤⣤⣤⣤⣤⣤               ⢠⣤⣤⣤⡀
+ ◐ portainer                     │               ⣤⣴⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣦⣤⣤⣤⣤⣤⣤⣤⣤⣴⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿⣷⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+ ● redis-cache                   │               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+                                 │               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+                                 │        0      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+                                 │ NETWORK  ↓ 5 kB/s  ↑ 24 kB/s                        max ↓ 95 kB/s ↑ 614 kB/s
+                                 │ 800 kB/s                                  ⣀⣀⣀                 ⢀⣀⡀
+                                 │                                         ⢸⠉   ⠉⠉⡆              ⢸ ⠈⠉⡆
+                                 │                                         ⢸      ⡇              ⢸   ⢇
+                                 │        0      ⢠⣤⣀⣀⣀⣀⣀⣀⣤⣤⣤⣤⣀⣀⣀⣀⣀⣠⣤⣤⣤⣄⣀⣀⣀⣀⡸⠒⠒⠒⠒⠒⠒⢼⣀⣀⣀⣤⣤⣤⣤⣀⣀⣀⣀⣀⣀⣤⡼⠒⠒⠒⢼⣀⣀⣀⣠⣤⣤⣤⣄⣀
+                                 │ DISK  read 0 B/s  write 0 B/s                   max read 0 B/s write 39 kB/s
+                                 │  40 kB/s              ⢸⡆       ⢸⡆       ⢸⡆       ⢸⡆       ⣷        ⣷
+                                 │                       ⢸⡇       ⢸⡇       ⢸⡇       ⢸⡇       ⣿        ⣿
+                                 │                       ⢸⢣       ⢸⡇       ⢸⡇       ⢸⡇       ⡿⡀       ⣿
+                                 │        0      ⢀⣀⣀⣀⣀⣀⣀⣀⣸⣸⣀⣀⣀⣀⣀⣀⣀⣸⣣⣀⣀⣀⣀⣀⣀⣀⣸⣇⣀⣀⣀⣀⣀⣀⣀⣇⣇⣀⣀⣀⣀⣀⣀⣀⣇⣇⣀⣀⣀⣀⣀⣀⣀⣿⣀⣀⣀⣀⣀⣀⣀⣀
+                                 │          5 min ago                                                       now
+                                 │ PIDS  5                                                        max 7 · avg 5
+```
+
+Each panel says what the measure is now, then its highest and its average over the time shown. The memory adds what the container may take at most. The network and the disk have two curves, what comes in and what goes out, each in the colour of its figure in the title. Each scale goes from zero to the first round value above the highest measure.
+
+`-` shows more of the past and `+` less: the last minute, 5 minutes, 15 minutes, or the hour. The wheel does the same over the curves. Nothing older than an hour is kept.
+
+The measures are those of `docker stats`, read for every container from the moment the tool starts: a container opened later already has its curves, and one that has stopped keeps them, with a gap where it was not running. A reading takes docker a second or two, so there is a point every two seconds or so. The CPU of a point is the one of the last second before it. The network and disk rates come from the totals docker counts since the container started, which it writes with three digits: on a container that has moved gigabytes, a rate is only known to a few megabytes.
+
+On a compose project, each panel has one curve for each container, in a colour of its own, and its title says the total of the project. Below, each container is named in its colour, with what it uses now.
+
+A docker that does not know all the measures — podman names some of them otherwise — is read of the CPU and the memory only.
 
 ### The terminal
 
@@ -138,7 +183,7 @@ A shell stays open until you close it or quit the tool: leave a container, come 
 
 A click selects, `Enter` opens. Clicking a container, or the header of a project, moves the cursor there and opens nothing: the detail is one `Enter` away, as it is from the keyboard. Only a detail that is already open follows the click, on the tab it shows.
 
-A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it.
+A click on a chevron collapses or expands its project, a click on a tab goes to it, a click on a button does what its key does. The wheel scrolls what is under it; over the curves of the stats, it changes the time they show.
 
 Drag the mouse over the logs to select text, from one character to another, across as many lines as you need: it is copied to the clipboard when the button is released, with no key to press. Drag past the top or the bottom and the logs scroll under the pointer. They stop following their end while the button is down, so nothing moves under it, and follow it again once it is released. What was copied stays highlighted until `Esc` or the next click; `y` copies it once more. The text of `docker inspect` is selected the same way.
 
@@ -152,8 +197,8 @@ Drag the mouse over the logs to select text, from one character to another, acro
 
 ## Layout of the code
 
-- `src/kit`: what every tool shares. The terminal and its event loop, the `docker` command, the drawing bricks, the text that scrolls (logs, inspect), the terminal inside the terminal, search, messages and the clipboard.
-- `src/container`: `dockercontainer` — what docker says of its containers (`model`), the state and each action (`app`), keys and mouse (`keys`), drawing (`ui`).
+- `src/kit`: what every tool shares. The terminal and its event loop, the `docker` command, the drawing bricks, the text that scrolls (logs, inspect), the terminal inside the terminal, what the containers consume and the curves that show it, search, messages and the clipboard.
+- `src/container`: `dockercontainer` — what docker says of its containers (`model`), the state and each action (`app`), keys and mouse (`keys`), drawing (`ui`), with the stats tab on its own (`stats`).
 - `src/bin`: one file of a few lines per command.
 
 A new tool is a module beside `container`, a variant in `kit::Tool`, and a binary in `src/bin`.

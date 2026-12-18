@@ -1,18 +1,20 @@
 //! Rendu de `dockercontainer` : la liste des containers, puis le détail de
-//! celui qu'on ouvre — ses logs, son terminal, son inspection.
+//! celui qu'on ouvre — ses logs, son terminal, son inspection, sa consommation.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::container::app::{App, Button, Menu, Prompt, Tab, Verb};
+use crate::container::app::{App, Button, Menu, Prompt, SPANS, Tab, Verb};
 use crate::container::keys::{DETAIL_BUTTONS, ROW_BUTTONS};
-use crate::container::model::{Container, Row, State, Target, human};
+use crate::container::model::{Container, Row, State, Target};
+use crate::container::stats;
 use crate::kit::paint::{
     ACCENT, CARD_BG, CHIP_BG, DIM, FIND_BG, MenuRow, PANEL_BG, SEL_BG, SELECT_BG, clip, draw_find_bar, draw_flash, draw_help, draw_rows, find_status, mark_span,
     put, put_right, thousands, width,
 };
+use crate::kit::stats::human;
 
 /// Glyphes de Font Awesome (Nerd Font), puis leurs équivalents standard.
 struct Glyphs {
@@ -77,7 +79,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("c C", "collapse or expand the project · expand all"),
     ("v", "view, then: g group by project · a stopped · t timestamps"),
     ("", "Detail"),
-    ("L T I", "logs · terminal · inspect"),
+    ("L T I S", "logs · terminal · inspect · stats"),
     ("i a Enter", "in the terminal: type in the shell"),
     ("Ctrl+\\ Ctrl+N", "in the terminal: back to the shortcuts"),
     ("h l ← →", "scroll sideways"),
@@ -86,6 +88,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("j k g G", "with lines selected: extend, to the first, the last"),
     ("o", "with lines selected: the other end, to move the start"),
     ("Drag on the logs", "select text: it is copied when the button is released"),
+    ("- +", "in the stats: a longer, a shorter span of time · the wheel too"),
     ("", "Everywhere"),
     ("/", "search, then n N next, previous · Esc clears"),
     ("y", "copy, then: y name · i id · h short id · m image · p ports"),
@@ -132,11 +135,7 @@ pub fn plan(area: Rect, detail: bool, bottom: bool) -> Plan {
 /// ou une recherche gardée.
 fn wants_bottom(app: &App) -> bool {
     let finding = match &app.detail {
-        Some(detail) => match detail.tab {
-            Tab::Terminal => true,
-            Tab::Logs => detail.logs.find.is_some(),
-            Tab::Inspect => detail.inspect.as_ref().is_some_and(|pager| pager.find.is_some()),
-        },
+        Some(detail) => detail.tab == Tab::Terminal || detail.text().is_some_and(|pager| pager.find.is_some()),
         None => app.list_find.is_some(),
     };
     finding || matches!(app.prompt, Some(Prompt::Find { .. } | Prompt::Confirm { .. }))
@@ -354,8 +353,8 @@ fn draw_row(buf: &mut Buffer, app: &mut App, cols: &Columns, (x0, y): (u16, u16)
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let Some(target) = app.row_target(row) else { return };
     let members = app.members(&target);
-    let (cpu, mem) = members.iter().filter_map(|c| app.stats.get(&c.name)).fold((0.0, 0.0), |(cpu, mem), stat| (cpu + stat.cpu, mem + stat.mem));
-    let measured = members.iter().any(|c| app.stats.contains_key(&c.name));
+    let (cpu, mem) = members.iter().filter_map(|c| app.history.latest(&c.name)).fold((0.0, 0.0), |(cpu, mem), stat| (cpu + stat.cpu, mem + stat.mem));
+    let measured = members.iter().any(|c| app.history.latest(&c.name).is_some());
     let (any_up, any_paused) = (members.iter().any(|c| c.is_up()), members.iter().any(|c| c.state == State::Paused));
 
     match &app.rows[row] {
@@ -518,12 +517,15 @@ fn draw_tabs(buf: &mut Buffer, app: &mut App, area: Rect) {
             }),
             Target::Project(_) => String::new(),
         },
+        Tab::Stats => format!("last {} · - + zoom", SPANS[app.span].1),
     };
-    let said_x = put_right(buf, area.x + 30, area.y, end, &said, dim);
     let tabs: &[(Tab, &str)] = match detail.target {
-        Target::Container(_) => &[(Tab::Logs, "Logs"), (Tab::Terminal, "Terminal"), (Tab::Inspect, "Inspect")],
-        Target::Project(_) => &[(Tab::Logs, "Logs")],
+        Target::Container(_) => &[(Tab::Logs, "Logs"), (Tab::Terminal, "Terminal"), (Tab::Inspect, "Inspect"), (Tab::Stats, "Stats")],
+        Target::Project(_) => &[(Tab::Logs, "Logs"), (Tab::Stats, "Stats")],
     };
+    // Ce qui se dit à droite laisse leur place aux onglets.
+    let tabs_end = area.x + 1 + tabs.iter().map(|(_, label)| width(label) + 3).sum::<u16>();
+    let said_x = put_right(buf, tabs_end + 1, area.y, end, &said, dim);
     let current = detail.tab;
     let mut x = area.x + 1;
     for (tab, label) in tabs {
@@ -542,7 +544,7 @@ fn draw_tabs(buf: &mut Buffer, app: &mut App, area: Rect) {
 }
 
 /// Écrit un message au milieu d'un volet vide.
-fn say(buf: &mut Buffer, area: Rect, text: &str) {
+pub fn say(buf: &mut Buffer, area: Rect, text: &str) {
     if area.height == 0 {
         return;
     }
@@ -554,8 +556,14 @@ fn say(buf: &mut Buffer, area: Rect, text: &str) {
 /// a le clavier.
 fn draw_body(buf: &mut Buffer, app: &mut App, area: Rect) -> Option<Position> {
     let wrap = app.wrap;
+    // Les courbes lisent toute l'application, pas le seul détail.
+    if app.detail.as_ref()?.tab == Tab::Stats {
+        stats::draw(buf, app, area);
+        return None;
+    }
     let detail = app.detail.as_mut()?;
     match detail.tab {
+        Tab::Stats => None,
         Tab::Logs => {
             match (detail.logs.is_empty(), detail.ended.is_some()) {
                 (true, true) => say(buf, area, "No logs."),
@@ -656,8 +664,7 @@ fn draw_bottom(buf: &mut Buffer, app: &App, area: Rect) {
             find_status(query, None, count)
         }
         Some(detail) => {
-            let pager = if detail.tab == Tab::Inspect { detail.inspect.as_ref() } else { Some(&detail.logs) };
-            pager.and_then(|pager| pager.find.as_ref()).map_or(String::new(), |find| find_status(query, None, find.count))
+            detail.text().and_then(|pager| pager.find.as_ref()).map_or(String::new(), |find| find_status(query, None, find.count))
         }
     };
     let end = area.right().saturating_sub(1);
@@ -679,8 +686,7 @@ fn draw_bottom(buf: &mut Buffer, app: &App, area: Rect) {
                 put(buf, x + 1, area.y, end, hint, base.fg(DIM));
             }
             Some(detail) => {
-                let pager = if detail.tab == Tab::Inspect { detail.inspect.as_ref() } else { Some(&detail.logs) };
-                if let Some(find) = pager.and_then(|pager| pager.find.as_ref()) {
+                if let Some(find) = detail.text().and_then(|pager| pager.find.as_ref()) {
                     draw_find_bar(buf, area, "/", &find.query, false, &format!("{} · n N · Esc clears", found(&find.query)));
                 }
             }

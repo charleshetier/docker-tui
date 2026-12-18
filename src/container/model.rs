@@ -1,7 +1,7 @@
 //! Ce que docker dit de ses containers, et la liste qu'on en tire : les lignes
 //! à l'écran, regroupées ou non par projet compose.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Séparateur des champs demandés à `docker ps` : aucun nom n'en contient.
 const TAB: char = '\t';
@@ -23,12 +23,6 @@ const FIELDS: [&str; 8] = [
 pub fn ps_args() -> Vec<String> {
     let format = FIELDS.join(&TAB.to_string());
     ["ps", "--all", "--no-trunc", "--format", &format].map(String::from).to_vec()
-}
-
-/// Arguments de la lecture de la consommation de chaque container en marche.
-pub fn stats_args() -> Vec<String> {
-    let format = ["{{.Name}}", "{{.CPUPerc}}", "{{.MemUsage}}"].join(&TAB.to_string());
-    ["stats", "--no-stream", "--format", &format].map(String::from).to_vec()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,14 +89,6 @@ impl Container {
     }
 }
 
-/// Consommation d'un container en marche, telle que `docker stats` l'écrit.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Stat {
-    pub cpu: f32,
-    /// Mémoire, en octets.
-    pub mem: f64,
-}
-
 /// Lit la sortie de `docker ps`. Une ligne qui n'a pas la forme attendue est
 /// écartée plutôt que de faire tomber la liste.
 pub fn parse_ps(output: &str) -> Vec<Container> {
@@ -151,49 +137,6 @@ pub fn published(ports: &str) -> String {
         }
     }
     seen.join(", ")
-}
-
-/// Lit la sortie de `docker stats`, par nom de container.
-pub fn parse_stats(output: &str) -> HashMap<String, Stat> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(TAB);
-            let (name, cpu, mem) = (fields.next()?, fields.next()?, fields.next()?);
-            let cpu = cpu.trim().trim_end_matches('%').parse().ok()?;
-            let mem = bytes(mem.split('/').next()?.trim())?;
-            Some((name.to_string(), Stat { cpu, mem }))
-        })
-        .collect()
-}
-
-/// Lit une taille telle que docker l'écrit : « 12.5MiB », « 1.2GiB », « 300kB ».
-fn bytes(text: &str) -> Option<f64> {
-    let digits = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
-    let value: f64 = text[..digits].parse().ok()?;
-    let unit = match text[digits..].trim() {
-        "B" | "" => 1.0,
-        "kB" | "KB" => 1e3,
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "KiB" => 1024.0,
-        "MiB" => 1024.0 * 1024.0,
-        "GiB" => 1024.0 * 1024.0 * 1024.0,
-        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        _ => return None,
-    };
-    Some(value * unit)
-}
-
-/// Écrit une taille en mémoire, courte : « 12 MB », « 1.2 GB ».
-pub fn human(bytes: f64) -> String {
-    const MIB: f64 = 1024.0 * 1024.0;
-    match bytes {
-        b if b >= 1024.0 * MIB => format!("{:.1} GB", b / (1024.0 * MIB)),
-        b if b >= 10.0 * MIB => format!("{:.0} MB", b / MIB),
-        b if b >= MIB => format!("{:.1} MB", b / MIB),
-        b => format!("{:.0} kB", b / 1024.0),
-    }
 }
 
 /// Ce qu'une ligne désigne, et ce sur quoi une action porte.
@@ -280,18 +223,6 @@ mod tests {
         assert_eq!(published("0.0.0.0:5432->5432/tcp, 0.0.0.0:53->53/udp"), "5432, 53:53/udp");
         assert_eq!(published("0.0.0.0:8000-8001->8000-8001/tcp"), "8000-8001");
         assert_eq!(published(""), "");
-    }
-
-    #[test]
-    fn sizes_are_read_and_written() {
-        assert_eq!(bytes("12.5MiB"), Some(12.5 * 1024.0 * 1024.0));
-        assert_eq!(bytes("300kB"), Some(300_000.0));
-        assert_eq!(bytes("lots"), None);
-        assert_eq!(human(12.5 * 1024.0 * 1024.0), "12 MB");
-        assert_eq!(human(1.5 * 1024.0 * 1024.0 * 1024.0), "1.5 GB");
-        let stats = parse_stats("web\t1.25%\t12.5MiB / 7.6GiB\nbroken line\n");
-        assert_eq!(stats.len(), 1);
-        assert_eq!(stats["web"].cpu, 1.25);
     }
 
     #[test]

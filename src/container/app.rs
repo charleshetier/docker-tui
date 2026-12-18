@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 
-use crate::container::model::{self, Container, Row, Stat, State, Target, View};
+use crate::container::model::{self, Container, Row, State, Target, View};
 use crate::container::ui;
 use crate::kit::ansi::{self, Styled};
 use crate::kit::docker::{Chunk, Docker, Step, Stream};
@@ -18,6 +18,7 @@ use crate::kit::find::Needle;
 use crate::kit::notice::{Clipboard, Flash};
 use crate::kit::pager::Pager;
 use crate::kit::pty::{Output, Term};
+use crate::kit::stats::{self, History, Stat};
 
 /// Lignes de logs lues à l'ouverture, puis gardées au plus.
 const LOG_TAIL: &str = "1000";
@@ -25,6 +26,13 @@ const LOG_CAP: usize = 20_000;
 
 /// Délai entre deux lectures de la liste des containers.
 const POLL: Duration = Duration::from_secs(2);
+
+/// Délai le plus court entre deux lectures de la consommation.
+const PACE: Duration = Duration::from_secs(1);
+
+/// Ce que les courbes de consommation montrent du passé : la durée, en
+/// secondes, et comment elle se dit. `-` et `+` vont de l'une à l'autre.
+pub const SPANS: [(u64, &str); 4] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h")];
 
 /// Durée d'une image de l'indicateur d'action en cours.
 const SPIN: Duration = Duration::from_millis(100);
@@ -42,6 +50,8 @@ pub enum Tab {
     Logs,
     Terminal,
     Inspect,
+    /// Sa consommation, en courbes.
+    Stats,
 }
 
 /// Ce qu'on fait à un container, comme les boutons de Docker Desktop.
@@ -133,6 +143,8 @@ pub enum Action {
     SelectEnd,
     ScrollList(isize),
     ScrollDetail(isize),
+    /// Les courbes de consommation montrent plus de passé (1), ou moins (-1).
+    Zoom(isize),
 }
 
 /// Bouton d'action, sur une ligne ou dans l'en-tête du détail.
@@ -145,7 +157,8 @@ pub enum Button {
 /// Ce qui arrive des fils de fond.
 pub enum Msg {
     Snapshot(Result<Vec<Container>, String>),
-    Stats(HashMap<String, Stat>),
+    /// La consommation de chaque container en marche, lue à l'instant `at`.
+    Stats { at: Instant, stats: HashMap<String, Stat> },
     Log { run: u64, text: String },
     LogEnd { run: u64 },
     Inspect { run: u64, result: Result<String, String> },
@@ -187,6 +200,18 @@ pub struct Detail {
     pub ended: Option<Duration>,
 }
 
+impl Detail {
+    /// Le texte de l'onglet courant, s'il en montre un : c'est lui qu'on fait
+    /// défiler, où l'on cherche et où l'on sélectionne.
+    pub fn text(&self) -> Option<&Pager> {
+        match self.tab {
+            Tab::Logs => Some(&self.logs),
+            Tab::Inspect => self.inspect.as_ref(),
+            Tab::Terminal | Tab::Stats => None,
+        }
+    }
+}
+
 /// Un shell ouvert dans un container. Il vit jusqu'à la fin de l'outil : on le
 /// retrouve en revenant sur son container.
 pub struct Session {
@@ -198,7 +223,10 @@ pub struct App {
     docker: Docker,
     pub plain: bool,
     pub containers: Vec<Container>,
-    pub stats: HashMap<String, Stat>,
+    /// La consommation de chaque container, lecture après lecture.
+    pub history: History,
+    /// Ce que les courbes en montrent : un rang de `SPANS`.
+    pub span: usize,
     pub view: View,
     pub rows: Vec<Row>,
     pub cursor: usize,
@@ -260,7 +288,8 @@ impl App {
             docker,
             plain,
             containers: Vec::new(),
-            stats: HashMap::new(),
+            history: History::default(),
+            span: 1,
             view: View::default(),
             rows: Vec::new(),
             cursor: 0,
@@ -325,14 +354,26 @@ impl App {
         });
         let (docker, tx) = (self.docker.clone(), self.tx.clone());
         thread::spawn(move || {
+            // Tous les champs d'abord. Un docker qui ne les connaît pas tous
+            // (podman) refuse la commande : il n'est plus lu que des premiers.
+            let mut full = true;
             loop {
-                // La commande prend elle-même une à deux secondes : elle mesure.
+                // La commande prend elle-même une seconde ou deux : elle mesure.
+                // Relancée aussitôt finie, elle donne aux courbes un point
+                // toutes les deux secondes environ.
                 let began = Instant::now();
-                let stats = docker.output(&model::stats_args()).map(|output| model::parse_stats(&output)).unwrap_or_default();
-                if tx.send(Msg::Stats(stats)).is_err() {
+                let mut read = docker.output(&stats::args(full));
+                if full
+                    && read.is_err()
+                    && let Ok(short) = docker.output(&stats::args(false))
+                {
+                    (full, read) = (false, Ok(short));
+                }
+                let stats = read.map(|output| stats::parse(&output)).unwrap_or_default();
+                if tx.send(Msg::Stats { at: Instant::now(), stats }).is_err() {
                     return;
                 }
-                thread::sleep(POLL.saturating_sub(began.elapsed()).max(Duration::from_millis(500)));
+                thread::sleep(PACE.saturating_sub(began.elapsed()));
             }
         });
     }
@@ -385,7 +426,7 @@ impl App {
                 self.containers.clear();
                 self.rebuild(None);
             }
-            Msg::Stats(stats) => self.stats = stats,
+            Msg::Stats { at, stats } => self.history.push(at, stats),
             Msg::Log { run, text } => {
                 if let Some(detail) = self.detail.as_mut().filter(|detail| detail.run == run) {
                     let merged = matches!(detail.target, Target::Project(_));
@@ -585,10 +626,11 @@ impl App {
             self.read_logs();
         }
         let Some(detail) = &mut self.detail else { return };
-        // Un projet n'a que ses logs : on ne s'y connecte pas, on ne l'inspecte pas.
+        // Un projet a ses logs et sa consommation : on ne s'y connecte pas, on
+        // ne l'inspecte pas.
         let project = matches!(detail.target, Target::Project(_));
         detail.tab = match tab.unwrap_or(detail.tab) {
-            _ if project => Tab::Logs,
+            Tab::Terminal | Tab::Inspect if project => Tab::Logs,
             tab => tab,
         };
         if detail.tab != Tab::Terminal {
@@ -694,7 +736,7 @@ impl App {
         match detail.tab {
             Tab::Logs => Some(&mut detail.logs),
             Tab::Inspect => detail.inspect.as_mut(),
-            Tab::Terminal => None,
+            Tab::Terminal | Tab::Stats => None,
         }
     }
 
@@ -1079,7 +1121,8 @@ impl App {
                 self.flash.set(if self.wrap { "Long lines wrapped" } else { "Long lines cut" });
             }
             Action::Find => {
-                if self.detail.as_ref().is_none_or(|detail| detail.tab != Tab::Terminal) {
+                // Ni le terminal ni les courbes n'ont de texte où chercher.
+                if self.detail.as_ref().is_none_or(|detail| !matches!(detail.tab, Tab::Terminal | Tab::Stats)) {
                     self.prompt = Some(Prompt::Find { query: String::new() });
                 }
             }
@@ -1232,13 +1275,25 @@ impl App {
                 self.list_top = self.list_top.saturating_add_signed(delta).min(self.rows.len().saturating_sub(1));
                 self.reveal = false;
             }
+            // Sur les courbes, la molette fait ce que font `-` et `+`.
+            Action::ScrollDetail(delta) if self.detail.as_ref().is_some_and(|detail| detail.tab == Tab::Stats) => self.zoom(delta.signum()),
             Action::ScrollDetail(delta) => {
                 self.scroll_terminal(delta);
                 if let Some(pager) = self.pager() {
                     pager.scroll(delta);
                 }
             }
+            Action::Zoom(direction) => {
+                if self.detail.as_ref().is_some_and(|detail| detail.tab == Tab::Stats) {
+                    self.zoom(direction);
+                }
+            }
         }
+    }
+
+    /// Les courbes de consommation montrent plus de passé, ou moins.
+    fn zoom(&mut self, direction: isize) {
+        self.span = self.span.saturating_add_signed(direction).min(SPANS.len() - 1);
     }
 
     /// Va à l'en-tête du projet compose suivant ou précédent. Depuis un
@@ -1290,8 +1345,9 @@ impl App {
     }
 }
 
-/// Teintes des préfixes dans les logs d'un projet : une par service.
-const SERVICE_TINTS: [Color; 6] = [Color::Cyan, Color::Yellow, Color::Green, Color::Magenta, Color::Blue, Color::LightRed];
+/// Teintes des containers d'un projet : celles de leurs préfixes dans ses
+/// logs, et de leurs courbes.
+pub const SERVICE_TINTS: [Color; 6] = [Color::Cyan, Color::Yellow, Color::Green, Color::Magenta, Color::Blue, Color::LightRed];
 
 /// Une ligne de log prête à être dessinée. Dans les logs d'un projet, compose
 /// fait précéder chaque ligne du nom de son container : il prend une couleur

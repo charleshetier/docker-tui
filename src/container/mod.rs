@@ -4,6 +4,7 @@
 pub mod app;
 pub mod keys;
 pub mod model;
+pub mod stats;
 pub mod ui;
 
 #[cfg(test)]
